@@ -9,7 +9,11 @@ from app.database.session import get_db
 from app.iris_engine.processing import IrisProcessingError, decode_image
 from app.models.iris_enrollment import IrisEnrollment
 from app.schemas.iris_enrollment import IrisEnrollmentResponse
-from app.services.iris_enrollments import EncryptionNotConfigured, enroll_iris_image
+from app.services.iris_enrollments import (
+    EncryptionNotConfigured,
+    enroll_iris_image,
+    wipe_plaintext_buffer,
+)
 from app.services.iris_matching import run_1n_matching
 
 router = APIRouter(tags=["iris enrollment"])
@@ -32,42 +36,55 @@ def _response(enrollment: IrisEnrollment) -> dict:
     }
 
 
-async def _read_and_validate_upload(file: UploadFile) -> bytes:
+async def _read_and_validate_upload(file: UploadFile) -> bytearray:
     if file.content_type not in SUPPORTED_CONTENT_TYPES:
         raise HTTPException(status_code=415, detail="Upload a PNG or JPEG image.")
-    contents = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(contents) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Image must be 10 MB or smaller.")
-    if file.content_type == "image/png" and not contents.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise HTTPException(status_code=422, detail="The uploaded content is not a PNG image.")
-    if file.content_type == "image/jpeg" and not contents.startswith(b"\xff\xd8\xff"):
-        raise HTTPException(status_code=422, detail="The uploaded content is not a JPEG image.")
+    contents = bytearray(await file.read(MAX_UPLOAD_BYTES + 1))
+    validated = False
     try:
-        decode_image(contents)
-    except IrisProcessingError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from None
-    return contents
+        if len(contents) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Image must be 10 MB or smaller.")
+        if file.content_type == "image/png" and not contents.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise HTTPException(status_code=422, detail="The uploaded content is not a PNG image.")
+        if file.content_type == "image/jpeg" and not contents.startswith(b"\xff\xd8\xff"):
+            raise HTTPException(status_code=422, detail="The uploaded content is not a JPEG image.")
+        decoded = None
+        try:
+            decoded = decode_image(contents)
+        except IrisProcessingError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        finally:
+            if decoded is not None:
+                decoded.fill(0)
+        validated = True
+        return contents
+    finally:
+        if not validated:
+            wipe_plaintext_buffer(contents)
 
 
 def _enroll(
     db: Session,
     registration_id: int,
     eye_side: str,
-    contents: bytes,
+    contents: bytearray,
     source: str,
     dataset_name: str | None,
     subject_reference: str | None,
 ) -> dict:
     try:
-        enrollment = enroll_iris_image(
-            db,
-            registration_id=registration_id,
-            eye_side=eye_side,
-            image_bytes=contents,
-            source=source,
-            dataset_name=dataset_name,
-            subject_reference=subject_reference,
-        )
+        try:
+            enrollment = enroll_iris_image(
+                db,
+                registration_id=registration_id,
+                eye_side=eye_side,
+                image_bytes=contents,
+                source=source,
+                dataset_name=dataset_name,
+                subject_reference=subject_reference,
+            )
+        finally:
+            wipe_plaintext_buffer(contents)
         if enrollment.status == "PROCESSED":
             run_1n_matching(db, enrollment.id)
             db.refresh(enrollment)
@@ -99,6 +116,46 @@ def _enroll(
     return response
 
 
+async def _process_uploaded_file(
+    file: UploadFile,
+    registration_id: int,
+    eye_side: str,
+    source: str,
+    dataset_name: str | None,
+    subject_reference: str | None,
+    db: Session,
+) -> dict:
+    contents: bytearray | None = None
+    try:
+        if source == "research_dataset" and (
+            dataset_name is None
+            or subject_reference is None
+            or not dataset_name.strip()
+            or not subject_reference.strip()
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Dataset name and subject reference must not be blank.",
+            )
+        contents = await _read_and_validate_upload(file)
+    finally:
+        await file.close()
+    if contents is None:
+        raise HTTPException(status_code=422, detail="Image upload could not be read.")
+    try:
+        return _enroll(
+            db,
+            registration_id,
+            eye_side,
+            contents,
+            source,
+            dataset_name,
+            subject_reference,
+        )
+    finally:
+        wipe_plaintext_buffer(contents)
+
+
 @router.post(
     "/api/v1/registrations/{registration_id}/iris-enrollments",
     response_model=IrisEnrollmentResponse,
@@ -110,8 +167,15 @@ async def upload_iris_enrollment(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ) -> dict:
-    contents = await _read_and_validate_upload(file)
-    return _enroll(db, registration_id, eye_side, contents, "manual", None, None)
+    return await _process_uploaded_file(
+        file,
+        registration_id,
+        eye_side,
+        "manual",
+        None,
+        None,
+        db,
+    )
 
 
 @router.post(
@@ -127,20 +191,14 @@ async def import_research_iris_image(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ) -> dict:
-    contents = await _read_and_validate_upload(file)
-    if not dataset_name.strip() or not subject_reference.strip():
-        raise HTTPException(
-            status_code=422,
-            detail="Dataset name and subject reference must not be blank.",
-        )
-    return _enroll(
-        db,
+    return await _process_uploaded_file(
+        file,
         registration_id,
         eye_side,
-        contents,
         "research_dataset",
         dataset_name.strip(),
         subject_reference.strip(),
+        db,
     )
 
 

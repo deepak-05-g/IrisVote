@@ -88,6 +88,39 @@ export type OfficerAuditEvent = {
   created_at: string;
 };
 
+export type BiometricDeletionEvent = {
+  id: number;
+  action: "ENROLLMENT_BIOMETRIC_DATA_DELETED";
+  enrollment_reference: number;
+  registration_reference: number;
+  officer_id: string;
+  officer_name: string;
+  affected_alert_count: number;
+  preserved_review_count: number;
+  created_at: string;
+};
+
+export type BiometricDeletionEventDetail = BiometricDeletionEvent & {
+  affected_alerts: Array<{
+    alert_reference: number;
+    candidate_registration_reference: number;
+    status: string;
+    review_note: string | null;
+    reviewed_by: string | null;
+    reviewed_at: string | null;
+    alert_created_at: string;
+  }>;
+  preserved_reviews: Array<{
+    alert_reference: number;
+    review_reference: number;
+    previous_status: string;
+    new_status: string;
+    note: string;
+    reviewer_id: string;
+    created_at: string;
+  }>;
+};
+
 export type MatchingStatus =
   | "ENROLLED"
   | "MATCHING"
@@ -266,6 +299,39 @@ export async function updateOfficer(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+export async function deleteIrisEnrollmentBiometricData(
+  token: string,
+  enrollmentId: number,
+  confirmation: string,
+): Promise<BiometricDeletionEvent> {
+  return authenticatedRequest(
+    `/api/v1/iris-enrollments/${enrollmentId}/biometric-data`,
+    token,
+    {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirmation }),
+    },
+  );
+}
+
+export async function listBiometricDeletionEvents(
+  token: string,
+  limit = 50,
+): Promise<BiometricDeletionEvent[]> {
+  return authenticatedRequest(
+    `/api/v1/biometric-deletion-events?limit=${limit}`,
+    token,
+  );
+}
+
+export async function getBiometricDeletionEvent(
+  token: string,
+  eventId: number,
+): Promise<BiometricDeletionEventDetail> {
+  return authenticatedRequest(`/api/v1/biometric-deletion-events/${eventId}`, token);
 }
 
 export async function listDuplicateAlerts(

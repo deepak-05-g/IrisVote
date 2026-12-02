@@ -142,3 +142,20 @@ footer { border-top: 1px solid #dfe4db; color: #89918a; display: flex; font-fami
 @media (max-width: 760px) { .dashboard-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dashboard-comparison { grid-template-columns: 1fr; } }
 @media (max-width: 420px) { .dashboard-summary-grid { grid-template-columns: 1fr; } .dashboard-record dl div, .dashboard-match-metadata dl div { grid-template-columns: 1fr; gap: 3px; } }
 @media (max-width: 650px) { .officer-create-form { grid-template-columns: 1fr; padding: 18px; } .officer-create-form h3 { grid-column: auto; } .officer-account-list > ul > li, .officer-audit-list > ol > li { align-items: stretch; grid-template-columns: 1fr; } .officer-session { align-items: flex-start; flex-direction: column; gap: 10px; } }
+.biometric-data-management { border-top: 1px solid #dfe4db; margin-top: 38px; padding-top: 28px; }
+.biometric-deletion-form { align-items: end; background: #e9eee6; display: grid; gap: 16px; grid-template-columns: minmax(140px, .7fr) minmax(220px, 1fr) auto; margin-top: 20px; padding: 22px; }
+.biometric-deletion-form label { color: #526059; display: flex; flex-direction: column; font-size: 12px; font-weight: 700; gap: 8px; }
+.biometric-deletion-form input { background: #f8faf5; border: 1px solid #d6ded2; color: #17231e; font: inherit; padding: 12px; }
+.biometric-deletion-form input:focus { border-color: #71803c; box-shadow: 0 0 0 2px #d7ec63; outline: none; }
+.biometric-deletion-form code { color: #8d3227; font-family: "DM Mono", monospace; }
+.biometric-deletion-history, .biometric-deletion-archive { margin-top: 26px; }
+.biometric-deletion-history > ul { list-style: none; margin: 0; padding: 0; }
+.biometric-deletion-history > ul > li { align-items: center; border-bottom: 1px solid #d6ded2; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; padding: 12px 0; }
+.biometric-deletion-history > ul > li span, .biometric-deletion-archive p, .biometric-deletion-archive li span { color: #69756e; font-size: 11px; line-height: 1.6; }
+.biometric-deletion-archive { background: #f8faf5; padding: 18px; }
+.biometric-deletion-archive h3 { margin-top: 0; }
+.biometric-deletion-archive ol { padding-left: 22px; }
+.biometric-deletion-archive li { border-top: 1px solid #d6ded2; padding: 12px 0; }
+.biometric-deletion-archive li strong, .biometric-deletion-archive li span { display: block; }
+.biometric-deletion-archive li p { overflow-wrap: anywhere; }
+@media (max-width: 760px) { .biometric-deletion-form { grid-template-columns: 1fr; padding: 18px; } .biometric-deletion-history > ul > li { align-items: flex-start; flex-direction: column; } }

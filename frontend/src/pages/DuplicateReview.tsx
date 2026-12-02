@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 
 import { Button } from "../components/ui/button";
+import BiometricDataDeletion from "../components/BiometricDataDeletion";
 import OfficerManagement from "../components/OfficerManagement";
 import {
   IrisEnrollmentError,
@@ -592,11 +593,17 @@ export default function DuplicateReview() {
         </>
       )}
       {accessToken && officer?.role === "ADMIN" && (
-        <OfficerManagement
-          token={accessToken}
-          currentOfficer={officer}
-          onUnauthorized={handleUnauthorized}
-        />
+        <>
+          <OfficerManagement
+            token={accessToken}
+            currentOfficer={officer}
+            onUnauthorized={handleUnauthorized}
+          />
+          <BiometricDataDeletion
+            token={accessToken}
+            onUnauthorized={handleUnauthorized}
+          />
+        </>
       )}
     </main>
   );

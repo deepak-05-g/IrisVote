@@ -60,15 +60,17 @@ IDs in the `IV-XXXXXX` format and stores new applications with
 
 ## Iris enrollment (Stage 3)
 
-Set an encryption key before running the API. Generate one locally, keep it in
-your untracked `.env`, and back it up securely; losing it makes stored templates
-unreadable:
+Set an encryption key before running the API. Generate one once in a trusted
+local environment, keep it in your untracked `.env`, and back it up securely;
+losing it makes stored templates unreadable:
 
 ```powershell
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-Set `IRIS_TEMPLATE_ENCRYPTION_KEY` to that value. Do not commit the key. Run the
+Set `IRIS_TEMPLATE_ENCRYPTION_KEY` to that value. The value is a Fernet
+URL-safe base64 key; do not commit it or regenerate it automatically. If this
+setting is missing or malformed, enrollment fails closed with HTTP 503. Run the
 migration using the database setup commands above:
 
 ```powershell
@@ -85,6 +87,76 @@ in application storage or the database. Multipart parsing may temporarily spool
 an upload to the operating system's temporary directory; system temporary-file
 retention and access controls still apply. Multiple attempts per eye are
 allowed. A failed segmentation is recorded as `FAILED` without a template.
+
+### Biometric storage protection (Stage 7)
+
+The existing template format is retained to avoid rewriting existing
+enrollments. The maintained `cryptography` Fernet implementation provides
+authenticated encryption (AES-128-CBC with HMAC-SHA256). Each template and mask
+encryption uses a fresh random 128-bit IV; Fernet embeds that IV and its
+authentication tag in the stored token, so no separate nonce column is needed.
+Authentication fails closed if the token is changed, truncated, or opened with
+the wrong key. The key is read from `IRIS_TEMPLATE_ENCRYPTION_KEY`, never stored
+in the database, and is not generated at application startup. There is no
+plaintext-storage fallback.
+
+Original uploaded images are not stored in the database, application files, or a
+static web directory. The API ignores the supplied filename, checks the
+declared format against the image signature, decodes the content with OpenCV,
+and enforces the upload-size and dimension limits above. FastAPI may temporarily
+spool a multipart upload to the operating system's temporary directory; IrisVote
+closes that upload when reading finishes, clears the validation and processing
+grayscale buffers, and overwrites its mutable in-memory upload buffer as
+best-effort measures. The host's temporary storage, backups, permissions, and
+cleanup policy remain outside application control.
+
+The matcher decrypts templates only in the backend operation. It uses mutable
+buffers and overwrites them after comparisons as a best-effort reduction of
+plaintext lifetime. Python, OpenCV, NumPy, and the operating system may make
+internal copies; this is not a guarantee of secure memory erasure.
+
+Administrators can remove one enrollment's biometric data from the officer
+dashboard. The API requires ADMIN authorization and a confirmation string of
+`DELETE <enrollment-id>`. This deletes the enrollment row, ciphertext, related
+match results, and duplicate alerts without deleting the voter registration.
+Associated alert decisions and review notes are copied into a restricted
+deletion-audit archive without match scores, thresholds, or templates; the
+officer identity and deletion timestamp are retained. Repeating the deletion
+returns `404` and does not create another event. No uploaded image file needs
+deletion because originals are not persistently stored.
+
+Deletion removes records from the active PostgreSQL tables but cannot guarantee
+physical erasure from PostgreSQL write-ahead logs, filesystem snapshots, or
+backups. Define and enforce suitable backup retention and access controls before
+using sensitive data. This prototype does not implement per-record encryption
+keys or cryptographic erasure.
+
+#### Fernet key rotation
+
+Rotation is an explicit offline operation; it never creates or overwrites a key
+automatically. Back up the database and current key securely, stop every API
+instance, and leave the old key configured as `IRIS_TEMPLATE_ENCRYPTION_KEY`.
+Generate a new Fernet key using the command above, then from `backend` run:
+
+```powershell
+python -m app.cli rotate-iris-template-key
+```
+
+The command prompts for the new key twice without echoing it and re-encrypts all
+stored templates and masks in one database transaction. Any invalid old
+ciphertext, invalid new key, verification failure, or database error rolls back
+the operation. The command does not change `.env`; only after it succeeds,
+replace `IRIS_TEMPLATE_ENCRYPTION_KEY` manually with the new key and restart the
+API. Verify existing enrollments can still be matched before retiring the old
+backup. If anything fails, keep the old key configured and restore the
+pre-rotation database backup if needed. Never run rotation without a verified,
+protected backup.
+
+Admin-only deletion audit APIs are `GET /api/v1/biometric-deletion-events` and
+`GET /api/v1/biometric-deletion-events/{id}`. The deletion endpoint is
+`DELETE /api/v1/iris-enrollments/{id}/biometric-data`.
+The additive `20261202_0005` migration creates deletion-audit tables only; it
+does not rewrite or re-encrypt existing enrollment rows.
 
 ### Research dataset access and import
 

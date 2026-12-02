@@ -49,6 +49,18 @@ def test_rejects_image_below_minimum_dimensions() -> None:
     assert error.value.code == "INVALID_DIMENSIONS"
 
 
+def test_decoded_image_buffer_is_cleared_after_processing_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decoded = np.full((128, 128), 127, dtype=np.uint8)
+    monkeypatch.setattr(processing, "decode_image", lambda _image_bytes: decoded)
+
+    with pytest.raises(IrisProcessingError, match="insufficient contrast"):
+        process_iris_image(b"synthetic-image")
+
+    assert not np.any(decoded)
+
+
 def test_segmentation_failure_is_explicit() -> None:
     with pytest.raises(IrisProcessingError) as error:
         process_iris_image(pupil_missing_png())

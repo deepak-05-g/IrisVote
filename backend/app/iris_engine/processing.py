@@ -27,7 +27,7 @@ class ProcessedIris:
     quality: dict[str, float]
 
 
-def decode_image(image_bytes: bytes) -> np.ndarray:
+def decode_image(image_bytes: bytes | bytearray | memoryview) -> np.ndarray:
     if not image_bytes:
         raise IrisProcessingError("EMPTY_IMAGE", "The uploaded image is empty.")
     try:
@@ -44,12 +44,21 @@ def decode_image(image_bytes: bytes) -> np.ndarray:
         or height > MAX_IMAGE_SIDE
         or width * height > MAX_IMAGE_PIXELS
     ):
+        image.fill(0)
         raise IrisProcessingError(
             "INVALID_DIMENSIONS",
             f"Image dimensions must be between {MIN_IMAGE_SIDE}x{MIN_IMAGE_SIDE} "
             f"and {MAX_IMAGE_SIDE}x{MAX_IMAGE_SIDE} pixels.",
         )
     return image
+
+
+def process_iris_image(image_bytes: bytes | bytearray | memoryview) -> ProcessedIris:
+    gray = decode_image(image_bytes)
+    try:
+        return _process_decoded_iris_image(gray)
+    finally:
+        gray.fill(0)
 
 
 def _find_pupil(gray: np.ndarray) -> tuple[float, float, float]:
@@ -140,8 +149,7 @@ def _normalize(
     return normalized
 
 
-def process_iris_image(image_bytes: bytes) -> ProcessedIris:
-    gray = decode_image(image_bytes)
+def _process_decoded_iris_image(gray: np.ndarray) -> ProcessedIris:
     sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     contrast = float(gray.std())
     if contrast < 12:

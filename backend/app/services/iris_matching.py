@@ -10,7 +10,11 @@ from app.iris_engine.processing import ALGORITHM_VERSION
 from app.models.iris_enrollment import IrisEnrollment
 from app.models.iris_match import DuplicateAlert, IrisMatchResult
 from app.models.registration import Registration
-from app.services.iris_enrollments import decrypt_enrollment_template
+from app.services.iris_enrollments import (
+    EncryptionNotConfigured,
+    decrypt_enrollment_template,
+    wipe_plaintext_buffer,
+)
 
 
 class MatchingFailure(ValueError):
@@ -41,11 +45,16 @@ def get_matching_threshold() -> float:
     return threshold
 
 
-def _decrypt_template(enrollment: IrisEnrollment) -> tuple[bytes, bytes]:
+def _decrypt_template(enrollment: IrisEnrollment) -> tuple[bytearray, bytearray]:
     if enrollment.algorithm_version != ALGORITHM_VERSION:
         raise MatchingFailure("INCOMPATIBLE_TEMPLATE", "Stored iris templates use incompatible algorithms.")
     try:
         return decrypt_enrollment_template(enrollment)
+    except EncryptionNotConfigured:
+        raise MatchingFailure(
+            "ENCRYPTION_NOT_CONFIGURED",
+            "Iris template decryption is not configured on this server.",
+        ) from None
     except ValueError:
         raise MatchingFailure("INVALID_TEMPLATE", "A stored iris template could not be read.") from None
 
@@ -77,11 +86,13 @@ def run_1n_matching(db: Session, enrollment_id: int) -> MatchingOutcome:
     enrollment.matching_failure_code = None
     db.commit()
 
+    query_buffers: tuple[bytearray, bytearray] | None = None
     try:
         enrollment = db.get(IrisEnrollment, enrollment_id)
         if enrollment is None:
             raise MatchingFailure("ENROLLMENT_NOT_FOUND", "Iris enrollment was not found.")
-        query_template, query_mask = _decrypt_template(enrollment)
+        query_buffers = _decrypt_template(enrollment)
+        query_template, query_mask = query_buffers
         candidates = db.scalars(
             select(IrisEnrollment)
             .where(
@@ -104,18 +115,22 @@ def run_1n_matching(db: Session, enrollment_id: int) -> MatchingOutcome:
                 )
             candidate_template, candidate_mask = _decrypt_template(candidate)
             try:
-                comparison = compare_iris_templates(
-                    query_template,
-                    query_mask,
-                    candidate_template,
-                    candidate_mask,
-                    enrollment.template_width or 0,
-                    enrollment.template_height or 0,
-                )
-            except IncompatibleTemplateError:
-                raise MatchingFailure(
-                    "INCOMPATIBLE_TEMPLATE", "A stored iris template could not be compared."
-                ) from None
+                try:
+                    comparison = compare_iris_templates(
+                        query_template,
+                        query_mask,
+                        candidate_template,
+                        candidate_mask,
+                        enrollment.template_width or 0,
+                        enrollment.template_height or 0,
+                    )
+                except IncompatibleTemplateError:
+                    raise MatchingFailure(
+                        "INCOMPATIBLE_TEMPLATE", "A stored iris template could not be compared."
+                    ) from None
+            finally:
+                wipe_plaintext_buffer(candidate_template)
+                wipe_plaintext_buffer(candidate_mask)
 
             matched = comparison.distance <= threshold
             result = db.scalar(
@@ -192,6 +207,10 @@ def run_1n_matching(db: Session, enrollment_id: int) -> MatchingOutcome:
     except SQLAlchemyError:
         _record_failure(db, enrollment_id, "MATCHING_DATABASE_ERROR")
         raise
+    finally:
+        if query_buffers is not None:
+            wipe_plaintext_buffer(query_buffers[0])
+            wipe_plaintext_buffer(query_buffers[1])
 
 
 def ranked_candidate_results(db: Session, enrollment_id: int) -> list[dict]:
