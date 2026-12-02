@@ -2,10 +2,10 @@ import { Button } from "./components/ui/button";
 import "./App.css";
 
 const modules = [
-  { label: "Registration", status: "Available now" },
-  { label: "Iris enrollment", status: "Available now" },
-  { label: "Officer dashboard", status: "Available now" },
-  { label: "Polling verification", status: "Coming soon" },
+  { label: "Registration", status: "Available now", href: "/register" },
+  { label: "Iris enrollment", status: "Available now", href: "/iris-enrollment" },
+  { label: "Officer dashboard", status: "Available now", href: "/duplicate-review" },
+  { label: "Polling verification", status: "Coming soon", href: null },
 ];
 
 function App() {
@@ -17,10 +17,12 @@ function App() {
           <span>IrisVote</span>
         </a>
         <div className="nav-links">
-          {modules.map((module) => (
-            <a href={module.label === "Registration" ? "/register" : module.label === "Iris enrollment" ? "/iris-enrollment" : module.label === "Officer dashboard" ? "/duplicate-review" : `#${module.label.toLowerCase().replaceAll(" ", "-")}`} key={module.label}>
-              {module.label}
-            </a>
+          {modules.map((module) => module.href ? (
+            <a href={module.href} key={module.label}>{module.label}</a>
+          ) : (
+            <span className="nav-link-disabled" aria-disabled="true" key={module.label}>
+              {module.label} · {module.status}
+            </span>
           ))}
         </div>
       </nav>

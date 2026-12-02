@@ -16,6 +16,7 @@ import {
   runIrisMatching,
   updateDuplicateAlert,
   type AlertSort,
+  type BiometricDeletionEvent,
   type DuplicateAlert,
   type DuplicateAlertDetail,
   type Officer,
@@ -602,6 +603,19 @@ export default function DuplicateReview() {
           <BiometricDataDeletion
             token={accessToken}
             onUnauthorized={handleUnauthorized}
+            onDeleted={(deletion: BiometricDeletionEvent) => {
+              const deletedEnrollmentId = deletion.enrollment_reference;
+              if (
+                selected
+                && (
+                  selected.enrollment_id === deletedEnrollmentId
+                  || selected.candidate_enrollment_id === deletedEnrollmentId
+                )
+              ) {
+                setSelected(null);
+              }
+              void loadDashboard(accessToken, statusFilter, sortBy);
+            }}
           />
         </>
       )}

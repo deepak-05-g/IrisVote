@@ -208,6 +208,21 @@ export type RankedCandidate = {
 export class IrisEnrollmentError extends Error {
   enrollment?: IrisEnrollment;
   status?: number;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "IrisEnrollmentError";
+  }
+}
+
+async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch {
+    throw new IrisEnrollmentError(
+      "IrisVote API is unavailable. Check your connection and try again.",
+    );
+  }
 }
 
 async function parseApiResponse<T>(response: Response): Promise<T> {
@@ -224,6 +239,11 @@ async function parseApiResponse<T>(response: Response): Promise<T> {
     if (detail?.enrollment) error.enrollment = detail.enrollment as IrisEnrollment;
     throw error;
   }
+  if (body === null) {
+    const error = new IrisEnrollmentError("IrisVote API returned an invalid response.");
+    error.status = response.status;
+    throw error;
+  }
   return body as T;
 }
 
@@ -234,7 +254,7 @@ async function authenticatedRequest<T>(
 ): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set("Authorization", `Bearer ${token}`);
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await apiFetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers,
   });
@@ -245,7 +265,7 @@ export async function loginOfficer(
   username: string,
   password: string,
 ): Promise<OfficerLoginResponse> {
-  const response = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
+  const response = await apiFetch(`${API_BASE_URL}/api/v1/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username, password }),
@@ -258,7 +278,7 @@ export async function getCurrentOfficer(token: string): Promise<Officer> {
 }
 
 export async function logoutOfficer(token: string): Promise<void> {
-  const response = await fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
+  const response = await apiFetch(`${API_BASE_URL}/api/v1/auth/logout`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -386,12 +406,12 @@ export async function runIrisMatching(token: string, enrollmentId: number): Prom
 }
 
 export async function listRegistrations(): Promise<RegistrationSummary[]> {
-  const response = await fetch(`${API_BASE_URL}/api/v1/registrations`);
+  const response = await apiFetch(`${API_BASE_URL}/api/v1/registrations`);
   return parseApiResponse<RegistrationSummary[]>(response);
 }
 
 export async function listIrisEnrollments(registrationId: number): Promise<IrisEnrollment[]> {
-  const response = await fetch(`${API_BASE_URL}/api/v1/registrations/${registrationId}/iris-enrollments`);
+  const response = await apiFetch(`${API_BASE_URL}/api/v1/registrations/${registrationId}/iris-enrollments`);
   return parseApiResponse<IrisEnrollment[]>(response);
 }
 
@@ -414,27 +434,17 @@ export async function submitIrisImage(
     form.set("dataset_name", datasetName || "");
     form.set("subject_reference", subjectReference || "");
   }
-  const response = await fetch(endpoint, { method: "POST", body: form });
+  const response = await apiFetch(endpoint, { method: "POST", body: form });
   return parseApiResponse<IrisEnrollment>(response);
 }
 
 export async function createRegistration(
   payload: RegistrationPayload,
 ): Promise<RegistrationResponse> {
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE_URL}/api/v1/registrations`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    throw new Error("The registration service is unavailable. Please try again.");
-  }
-
-  const body = await response.json().catch(() => null);
-  if (!response.ok) {
-    throw new Error(body?.detail || "Registration could not be completed.");
-  }
-  return body as RegistrationResponse;
+  const response = await apiFetch(`${API_BASE_URL}/api/v1/registrations`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseApiResponse<RegistrationResponse>(response);
 }

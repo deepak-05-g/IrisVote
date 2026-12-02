@@ -347,10 +347,10 @@ existing access tokens.
    Put the generated value in the ignored local `.env`. The backend refuses
    to issue or accept tokens unless the secret contains at least 32 bytes.
 3. Configure the local `DATABASE_URL` and PostgreSQL development settings in
-   `.env`, then start the existing database container:
+   `.env`, then start the already-created database container:
 
    ```powershell
-   docker compose up -d postgres
+   docker compose start postgres
    ```
 4. From `backend`, apply additive migrations:
 
@@ -394,6 +394,7 @@ Run frontend checks from `frontend`:
 
 ```powershell
 Set-Location frontend
+npm test
 npm run build
 npm run lint
 ```
@@ -416,20 +417,95 @@ grade or production-ready. Never use real voter, election or biometric data.
 ## Database setup
 
 If `.env` does not already exist, copy `.env.example` to `.env` and set local
-development values; do not overwrite an existing file. Start PostgreSQL with:
+development values; do not overwrite an existing file. Start the existing
+PostgreSQL container with:
 
 ```powershell
-docker compose up -d postgres
+docker compose start postgres
 ```
 
 The database is configured for local development on host port `5433` (the
 PostgreSQL container still listens on its internal port `5432`). Do not place
 production credentials, real voter information, or biometric images in this
-repository.
+repository. Stop PostgreSQL without removing its container or volume:
+
+```powershell
+docker compose stop postgres
+```
 
 ## Run the application
 
 Run the frontend and backend in separate terminals. The frontend provides
-synthetic registration, Stage 3 iris enrollment and the Stage 6 authenticated
-officer investigation dashboard.
+synthetic registration, Stage 3 iris enrollment, the Stage 5 officer
+investigation dashboard, Stage 6 authentication and Stage 7 biometric privacy
+controls.
 Polling verification remains a future stage.
+
+## End-to-end workflow and release checks (Stage 8)
+
+The supported prototype workflow is:
+
+1. Create a registration with fictional data at `/register`. The API validates
+   the synthetic voter ID and returns `409` if the unique ID already exists.
+2. Select that application at `/iris-enrollment` and upload a licensed research
+   or consented synthetic test image. Failed processing is recorded as a failed
+   attempt without a template; uploaded images are not retained by IrisVote.
+3. Successfully processed templates are encrypted at rest. The backend runs
+   the existing same-eye 1:N matching workflow. Matching failures are reported
+   separately from enrollment persistence and do not create new alerts.
+4. An authenticated ADMIN, REVIEWER, or VIEWER can inspect authorized dashboard
+   data according to role; only ADMIN and REVIEWER may retry matching or review
+   alerts. A review decision and its audit event are committed together.
+5. An ADMIN may delete one enrollment's biometric data after entering the
+   required confirmation. The registration remains, while deletion and
+   non-biometric review history remain in the restricted audit tables.
+
+This sequence is exercised with synthetic records and generated test images.
+Backend tests use an isolated in-memory SQLite database and do not connect to
+the application PostgreSQL database.
+
+From `backend`, run the backend suite and Python compilation:
+
+```powershell
+python -m pytest -q
+python -m compileall -q app tests
+```
+
+Check migration state and schema drift against the configured database:
+
+```powershell
+python -m alembic current
+python -m alembic check
+```
+
+From `frontend`, run API error tests, production type-check/build, and lint:
+
+```powershell
+npm test
+npm run build
+npm run lint
+```
+
+The backend and Alembic load the ignored repository-level `.env` through
+`python-dotenv`. Vite reads its ignored `frontend/.env`; only put non-secret
+frontend settings such as `VITE_API_URL` there. Both files are excluded from
+Git. This runbook assumes the PostgreSQL container already exists; `start`
+starts it without replacing the container or its named volume.
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | SQLAlchemy PostgreSQL connection for the API and Alembic. |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Local PostgreSQL container settings; replace the example password locally. |
+| `VITE_API_URL` | Frontend API origin; defaults to `http://localhost:8000`. |
+| `IRIS_TEMPLATE_ENCRYPTION_KEY` | Required Fernet key for template encryption/decryption; see Stage 7 key handling and rotation instructions. |
+| `IRIS_MATCH_THRESHOLD` | Provisional normalized-distance threshold from 0 to 0.5; not an accuracy claim. |
+| `OFFICER_JWT_SECRET` | Required random signing key for officer access tokens; never commit it. |
+| `OFFICER_ACCESS_TOKEN_MINUTES` | JWT lifetime, 1–60 minutes. |
+| `OFFICER_LOGIN_MAX_ATTEMPTS`, `OFFICER_LOGIN_WINDOW_SECONDS` | In-process login throttling configuration. |
+
+This academic prototype is not certified, production-ready for elections, or
+suitable for actual voter registration. Use only synthetic records and
+appropriately licensed or consented research images. It does not provide
+liveness detection, guarantee recognition accuracy, or prevent all operational
+security risks. Keep the existing database volume; do not use volume-removal
+commands for routine startup or shutdown.

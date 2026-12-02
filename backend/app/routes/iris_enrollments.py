@@ -14,7 +14,7 @@ from app.services.iris_enrollments import (
     enroll_iris_image,
     wipe_plaintext_buffer,
 )
-from app.services.iris_matching import run_1n_matching
+from app.services.iris_matching import MatchingFailure, run_1n_matching
 
 router = APIRouter(tags=["iris enrollment"])
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -85,9 +85,6 @@ def _enroll(
             )
         finally:
             wipe_plaintext_buffer(contents)
-        if enrollment.status == "PROCESSED":
-            run_1n_matching(db, enrollment.id)
-            db.refresh(enrollment)
     except LookupError:
         raise HTTPException(status_code=404, detail="Registration was not found.") from None
     except EncryptionNotConfigured:
@@ -98,6 +95,39 @@ def _enroll(
     except SQLAlchemyError:
         db.rollback()
         raise HTTPException(status_code=500, detail="Iris enrollment could not be saved.") from None
+
+    if enrollment.status == "PROCESSED":
+        saved_enrollment = jsonable_encoder(_response(enrollment))
+        try:
+            outcome = run_1n_matching(db, enrollment.id)
+            if outcome.status == "MATCHING_FAILED":
+                raise HTTPException(
+                    status_code=503,
+                    detail={
+                        "message": (
+                            "Iris enrollment was saved, but matching failed. "
+                            "No new duplicate alert was created; an authorized reviewer "
+                            "can inspect the status and retry if appropriate."
+                        ),
+                        "enrollment": saved_enrollment,
+                    },
+                )
+            db.refresh(enrollment)
+        except HTTPException:
+            raise
+        except (MatchingFailure, SQLAlchemyError):
+            db.rollback()
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "message": (
+                        "Iris enrollment was saved, but matching could not be completed. "
+                        "No new duplicate alert was created; an authorized reviewer "
+                        "can inspect the status and retry if appropriate."
+                    ),
+                    "enrollment": saved_enrollment,
+                },
+            ) from None
     response = _response(enrollment)
     if enrollment.status == "FAILED":
         messages = {

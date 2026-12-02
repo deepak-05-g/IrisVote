@@ -189,7 +189,7 @@ export default function IrisEnrollment() {
             {previewUrl && <div className="iris-preview full-width"><img src={previewUrl} alt="Selected iris image preview" /><span>Preview only · raw file is discarded after processing</span></div>}
             {error && <p className="form-message error" role="alert">{error}</p>}
             {result && <p className={`form-message ${result.status === "PROCESSED" ? "success" : "error"}`} role="status">
-              Enrollment {result.id}: {result.status === "PROCESSED" ? "image processed successfully. Matching details are available to authorized reviewers." : `processing failed (${result.failure_code}).`}
+              Enrollment {result.id}: {result.status === "PROCESSED" ? "image processing completed." : `processing failed (${result.failure_code}).`}
             </p>}
             <div className="form-actions">
               <Button type="submit" disabled={isSubmitting || !file || (source === "research_dataset" && (!datasetName.trim() || !subjectReference.trim()))}>

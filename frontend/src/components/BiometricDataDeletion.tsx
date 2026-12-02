@@ -14,6 +14,7 @@ import {
 type Props = {
   token: string;
   onUnauthorized: () => void;
+  onDeleted: (event: BiometricDeletionEvent) => void;
 };
 
 function messageFrom(error: unknown): string {
@@ -24,7 +25,7 @@ function formatDate(value: string): string {
   return new Date(value).toLocaleString();
 }
 
-export default function BiometricDataDeletion({ token, onUnauthorized }: Props) {
+export default function BiometricDataDeletion({ token, onUnauthorized, onDeleted }: Props) {
   const [enrollmentId, setEnrollmentId] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [events, setEvents] = useState<BiometricDeletionEvent[]>([]);
@@ -103,6 +104,7 @@ export default function BiometricDataDeletion({ token, onUnauthorized }: Props) 
         parsedEnrollmentId,
         confirmation.trim(),
       );
+      onDeleted(deleted);
       setEnrollmentId("");
       setConfirmation("");
       setMessage(

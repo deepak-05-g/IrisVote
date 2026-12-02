@@ -278,16 +278,26 @@ def test_matching_failure_is_recorded_without_losing_new_enrollment(api_client) 
     new_registration = _create_registration(client, "TEST03")
     response = _enroll(client, new_registration, "left")
 
-    assert response.status_code == 201
-    assert response.json()["status"] == "PROCESSED"
-    assert "matching_status" not in response.json()
-    assert "matching_failure_code" not in response.json()
+    assert response.status_code == 503
+    error_detail = response.json()["detail"]
+    assert "enrollment was saved, but matching failed" in error_detail["message"]
+    assert "No new duplicate alert was created" in error_detail["message"]
+    saved_response = error_detail["enrollment"]
+    assert saved_response["status"] == "PROCESSED"
+    assert "matching_status" not in saved_response
+    assert "matching_failure_code" not in saved_response
     with session_factory() as db:
-        saved = db.get(IrisEnrollment, response.json()["id"])
+        saved = db.get(IrisEnrollment, saved_response["id"])
         assert saved is not None
         assert saved.template_ciphertext is not None
         assert saved.matching_status == "MATCHING_FAILED"
         assert saved.matching_failure_code == "INVALID_TEMPLATE"
+        assert (
+            db.query(DuplicateAlert)
+            .filter_by(enrollment_id=saved.id)
+            .count()
+            == 0
+        )
 
 
 def test_incompatible_candidate_dimensions_fail_matching_closed(api_client) -> None:
@@ -302,12 +312,15 @@ def test_incompatible_candidate_dimensions_fail_matching_closed(api_client) -> N
 
     query_registration = _create_registration(client, "TEST03")
     response = _enroll(client, query_registration, "left")
+    assert response.status_code == 503
+    enrollment = response.json()["detail"]["enrollment"]
     with session_factory() as db:
-        query = db.get(IrisEnrollment, response.json()["id"])
+        query = db.get(IrisEnrollment, enrollment["id"])
         assert query is not None
         assert query.matching_status == "MATCHING_FAILED"
         assert query.matching_failure_code == "INCOMPATIBLE_TEMPLATE"
         assert db.query(IrisMatchResult).filter_by(query_enrollment_id=query.id).count() == 0
+        assert db.query(DuplicateAlert).filter_by(enrollment_id=query.id).count() == 0
 
 
 def test_zero_threshold_matches_only_exact_processed_template(api_client, monkeypatch: pytest.MonkeyPatch) -> None:
