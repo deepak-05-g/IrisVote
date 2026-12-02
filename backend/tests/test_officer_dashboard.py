@@ -2,9 +2,8 @@ import pytest
 
 from app.models.iris_match import DuplicateAlertReview
 from app.models.registration import Registration
+from tests.auth_helpers import auth_headers
 from tests.iris_fixtures import synthetic_iris_png
-
-REVIEW_HEADERS = {"Authorization": "Bearer test-reviewer-token"}
 
 
 def _create_registration(client, suffix: str) -> int:
@@ -35,7 +34,7 @@ def _create_actual_alerts(client, additional_registrations: int = 1) -> list[dic
     for index in range(additional_registrations):
         registration_id = _create_registration(client, f"OFF{index:03d}")
         _enroll(client, registration_id)
-    response = client.get("/api/v1/duplicate-alerts", headers=REVIEW_HEADERS)
+    response = client.get("/api/v1/duplicate-alerts", headers=auth_headers(client))
     assert response.status_code == 200
     return response.json()
 
@@ -43,7 +42,7 @@ def _create_actual_alerts(client, additional_registrations: int = 1) -> list[dic
 def _review(client, alert: dict, status: str, note: str) -> dict:
     response = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
         json={
             "status": status,
             "expected_status": alert["status"],
@@ -73,7 +72,7 @@ def test_dashboard_summary_uses_persisted_registration_enrollment_and_alert_coun
 
     pending = client.get(
         "/api/v1/officer-dashboard/summary",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
     assert pending.status_code == 200
     assert pending.json() == {
@@ -91,7 +90,7 @@ def test_dashboard_summary_uses_persisted_registration_enrollment_and_alert_coun
     _review(client, alerts[1], "DISMISSED", "Independent record review found no basis.")
     _review(client, alerts[2], "ESCALATED", "Requesting supervisor review of this case.")
 
-    updated = client.get("/api/v1/officer-dashboard/summary", headers=REVIEW_HEADERS)
+    updated = client.get("/api/v1/officer-dashboard/summary", headers=auth_headers(client))
     assert updated.json()["pending_review_alerts"] == 0
     assert updated.json()["under_review_alerts"] == 1
     assert updated.json()["dismissed_alerts"] == 1
@@ -105,8 +104,8 @@ def test_empty_dashboard_returns_zero_counts_and_empty_alert_list(api_client) ->
         db.query(Registration).delete()
         db.commit()
 
-    summary = client.get("/api/v1/officer-dashboard/summary", headers=REVIEW_HEADERS)
-    alerts = client.get("/api/v1/duplicate-alerts", headers=REVIEW_HEADERS)
+    summary = client.get("/api/v1/officer-dashboard/summary", headers=auth_headers(client))
+    alerts = client.get("/api/v1/duplicate-alerts", headers=auth_headers(client))
     assert summary.status_code == 200
     assert all(value == 0 for value in summary.json().values())
     assert alerts.status_code == 200
@@ -132,11 +131,11 @@ def test_alert_list_filters_and_sorts_actual_persisted_distances(api_client) -> 
 
     pending = client.get(
         "/api/v1/duplicate-alerts?status=PENDING_REVIEW",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
     closest = client.get(
         "/api/v1/duplicate-alerts?sort_by=lowest_distance",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
 
     assert pending.status_code == 200
@@ -152,11 +151,11 @@ def test_alert_list_paginates_persisted_results_without_duplicates(api_client) -
 
     first_page = client.get(
         "/api/v1/duplicate-alerts?limit=2&offset=0",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
     second_page = client.get(
         "/api/v1/duplicate-alerts?limit=2&offset=2",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
 
     first_ids = {alert["id"] for alert in first_page.json()}
@@ -174,7 +173,7 @@ def test_alert_detail_returns_safe_record_and_enrollment_comparison(api_client) 
 
     response = client.get(
         f"/api/v1/duplicate-alerts/{alert['id']}",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
 
     assert response.status_code == 200
@@ -206,10 +205,10 @@ def test_alert_detail_returns_safe_record_and_enrollment_comparison(api_client) 
 def test_invalid_alert_reference_and_filter_are_rejected(api_client) -> None:
     client, _ = api_client
 
-    missing = client.get("/api/v1/duplicate-alerts/999", headers=REVIEW_HEADERS)
+    missing = client.get("/api/v1/duplicate-alerts/999", headers=auth_headers(client))
     invalid_filter = client.get(
         "/api/v1/duplicate-alerts?status=REJECTED",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
     assert missing.status_code == 404
     assert invalid_filter.status_code == 422
@@ -222,7 +221,7 @@ def test_review_requires_meaningful_note_valid_transition_and_current_status(api
 
     short_note = client.patch(
         path,
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
         json={
             "status": "UNDER_REVIEW",
             "expected_status": "PENDING_REVIEW",
@@ -231,7 +230,7 @@ def test_review_requires_meaningful_note_valid_transition_and_current_status(api
     )
     invalid_transition = client.patch(
         path,
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
         json={
             "status": "CONFIRMED_POTENTIAL_DUPLICATE",
             "expected_status": "PENDING_REVIEW",
@@ -240,7 +239,7 @@ def test_review_requires_meaningful_note_valid_transition_and_current_status(api
     )
     stale_status = client.patch(
         path,
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
         json={
             "status": "UNDER_REVIEW",
             "expected_status": "DISMISSED",
@@ -249,7 +248,7 @@ def test_review_requires_meaningful_note_valid_transition_and_current_status(api
     )
     legacy_update = client.patch(
         path,
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
         json={
             "status": "UNDER_REVIEW",
             "note": "Starting review using the compatible Stage 4 request shape.",
@@ -272,28 +271,30 @@ def test_dismissal_preserves_auditable_review_history(api_client) -> None:
         "Independent record review found no basis to retain this alert.",
     )
     assert dismissed["status"] == "DISMISSED"
-    assert dismissed["reviewed_by"] == "test-reviewer"
+    assert dismissed["reviewed_by"] == "00000000-0000-4000-8000-000000000002"
     assert len(dismissed["review_history"]) == 1
     event = dismissed["review_history"][0]
     assert event["previous_status"] == "PENDING_REVIEW"
     assert event["new_status"] == "DISMISSED"
     assert event["decision"] == "DISMISSED"
-    assert event["reviewer_id"] == "test-reviewer"
+    assert event["reviewer_id"] == "00000000-0000-4000-8000-000000000002"
+    assert event["reviewer_name"] == "Test Reviewer"
     assert event["note"]
     assert event["created_at"]
 
     listed = client.get(
         "/api/v1/duplicate-alerts?status=DISMISSED",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
     detail = client.get(
         f"/api/v1/duplicate-alerts/{alert['id']}",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
     assert len(listed.json()) == 1
     assert detail.json()["review_history"][0]["new_status"] == "DISMISSED"
     with session_factory() as db:
-        assert db.query(DuplicateAlertReview).filter_by(alert_id=alert["id"]).count() == 1
+        review_event = db.query(DuplicateAlertReview).filter_by(alert_id=alert["id"]).one()
+        assert review_event.reviewer_officer_id == "00000000-0000-4000-8000-000000000002"
 
 
 def test_confirmation_follows_under_review_and_updates_live_summary(api_client) -> None:
@@ -311,7 +312,7 @@ def test_confirmation_follows_under_review_and_updates_live_summary(api_client) 
         "CONFIRMED_POTENTIAL_DUPLICATE",
         "Confirming only as a potential duplicate for further investigation.",
     )
-    summary = client.get("/api/v1/officer-dashboard/summary", headers=REVIEW_HEADERS)
+    summary = client.get("/api/v1/officer-dashboard/summary", headers=auth_headers(client))
 
     assert confirmed["status"] == "CONFIRMED_POTENTIAL_DUPLICATE"
     assert len(confirmed["review_history"]) == 2

@@ -6,10 +6,11 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.auth import require_reviewer
+from app.auth import DashboardOfficer, ReviewOfficer
 from app.database.session import get_db
 from app.models.iris_enrollment import IrisEnrollment
 from app.models.iris_match import DuplicateAlert, DuplicateAlertReview, IrisMatchResult
+from app.models.officer import Officer
 from app.models.registration import Registration
 from app.schemas.duplicate_detection import (
     AlertSort,
@@ -31,7 +32,6 @@ from app.services.iris_matching import (
 )
 
 router = APIRouter(tags=["duplicate detection"])
-Reviewer = Annotated[str, Depends(require_reviewer)]
 
 ALLOWED_REVIEW_TRANSITIONS = {
     "PENDING_REVIEW": {"UNDER_REVIEW", "DISMISSED", "ESCALATED"},
@@ -165,7 +165,7 @@ def _alert_response(
     response_model=OfficerDashboardSummary,
 )
 def get_officer_dashboard_summary(
-    _reviewer: Reviewer,
+    _officer: DashboardOfficer,
     db: Session = Depends(get_db),
 ) -> dict[str, int]:
     total_registrations = db.scalar(select(func.count(Registration.id))) or 0
@@ -197,7 +197,7 @@ def get_officer_dashboard_summary(
 )
 def trigger_matching(
     enrollment_id: int,
-    _reviewer: Reviewer,
+    _officer: ReviewOfficer,
     db: Session = Depends(get_db),
 ) -> dict:
     try:
@@ -220,7 +220,7 @@ def trigger_matching(
 )
 def get_matching_status(
     enrollment_id: int,
-    _reviewer: Reviewer,
+    _officer: DashboardOfficer,
     db: Session = Depends(get_db),
 ) -> dict:
     return _matching_response(db, enrollment_id)
@@ -232,7 +232,7 @@ def get_matching_status(
 )
 def get_ranked_candidates(
     enrollment_id: int,
-    _reviewer: Reviewer,
+    _officer: DashboardOfficer,
     db: Session = Depends(get_db),
 ) -> dict:
     if db.get(IrisEnrollment, enrollment_id) is None:
@@ -245,7 +245,7 @@ def get_ranked_candidates(
     response_model=list[DuplicateAlertResponse],
 )
 def list_duplicate_alerts(
-    _reviewer: Reviewer,
+    _officer: DashboardOfficer,
     alert_status: Annotated[ReviewStatus | None, Query(alias="status")] = None,
     sort_by: AlertSort = "newest",
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
@@ -298,7 +298,7 @@ def list_duplicate_alerts(
 )
 def get_duplicate_alert(
     alert_id: int,
-    _reviewer: Reviewer,
+    _officer: DashboardOfficer,
     db: Session = Depends(get_db),
 ) -> dict:
     alert = db.get(DuplicateAlert, alert_id)
@@ -310,6 +310,15 @@ def get_duplicate_alert(
         .where(DuplicateAlertReview.alert_id == alert_id)
         .order_by(DuplicateAlertReview.created_at, DuplicateAlertReview.id)
     ).all()
+    reviewer_ids = {
+        event.reviewer_officer_id for event in history if event.reviewer_officer_id
+    }
+    reviewers = {
+        officer.id: officer.full_name
+        for officer in db.scalars(
+            select(Officer).where(Officer.id.in_(reviewer_ids))
+        ).all()
+    } if reviewer_ids else {}
     response["review_history"] = [
         {
             "id": event.id,
@@ -317,7 +326,8 @@ def get_duplicate_alert(
             "new_status": event.new_status,
             "decision": event.new_status,
             "note": event.note,
-            "reviewer_id": event.reviewer_id,
+            "reviewer_id": event.reviewer_officer_id or event.reviewer_id,
+            "reviewer_name": reviewers.get(event.reviewer_officer_id),
             "created_at": event.created_at,
         }
         for event in history
@@ -332,7 +342,7 @@ def get_duplicate_alert(
 def review_duplicate_alert(
     alert_id: int,
     payload: DuplicateAlertReviewRequest,
-    reviewer_id: Reviewer,
+    officer: ReviewOfficer,
     db: Session = Depends(get_db),
 ) -> dict:
     alert = db.scalar(
@@ -358,7 +368,7 @@ def review_duplicate_alert(
         )
     alert.status = payload.status
     alert.review_note = payload.note
-    alert.reviewed_by = reviewer_id
+    alert.reviewed_by = officer.id
     alert.reviewed_at = datetime.now(timezone.utc)
     db.add(
         DuplicateAlertReview(
@@ -366,7 +376,8 @@ def review_duplicate_alert(
             previous_status=previous_status,
             new_status=payload.status,
             note=payload.note,
-            reviewer_id=reviewer_id,
+            reviewer_id=officer.id,
+            reviewer_officer_id=officer.id,
         )
     )
     try:
@@ -375,4 +386,4 @@ def review_duplicate_alert(
     except SQLAlchemyError:
         db.rollback()
         raise HTTPException(status_code=500, detail="Review decision could not be saved.") from None
-    return get_duplicate_alert(alert.id, reviewer_id, db)
+    return get_duplicate_alert(alert.id, officer, db)

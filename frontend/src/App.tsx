@@ -68,7 +68,7 @@ function App() {
 
       <footer>
         <span>IrisVote</span>
-        <span>Privacy-led prototype · Stage 5 officer investigation</span>
+        <span>Privacy-led prototype · Stage 6 officer access controls</span>
       </footer>
     </main>
   );

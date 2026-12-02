@@ -101,6 +101,7 @@ class DuplicateAlertReviewEvent(BaseModel):
     decision: ReviewStatus
     note: str
     reviewer_id: str
+    reviewer_name: str | None = None
     created_at: datetime
 
 

@@ -4,9 +4,8 @@ from sqlalchemy.exc import IntegrityError
 from app.models.iris_enrollment import IrisEnrollment
 from app.models.iris_match import DuplicateAlert, IrisMatchResult
 from app.models.registration import Registration
+from tests.auth_helpers import auth_headers
 from tests.iris_fixtures import synthetic_iris_png
-
-REVIEW_HEADERS = {"Authorization": "Bearer test-reviewer-token"}
 
 
 def _create_registration(client, suffix: str) -> int:
@@ -43,13 +42,13 @@ def test_new_enrollment_searches_existing_same_eye_and_creates_review_alert(api_
     assert second.status_code == 201
     status_path = f"/api/v1/iris-enrollments/{second.json()['id']}/matching-status"
     assert client.get(status_path).status_code == 401
-    matching_status = client.get(status_path, headers=REVIEW_HEADERS)
+    matching_status = client.get(status_path, headers=auth_headers(client))
     assert matching_status.status_code == 200
     assert matching_status.json()["matching_status"] == "MATCHED_REVIEW_REQUIRED"
     assert matching_status.json()["potential_match_count"] == 1
 
     denied = client.get("/api/v1/duplicate-alerts")
-    alerts = client.get("/api/v1/duplicate-alerts", headers=REVIEW_HEADERS)
+    alerts = client.get("/api/v1/duplicate-alerts", headers=auth_headers(client))
     assert denied.status_code == 401
     assert alerts.status_code == 200
     assert len(alerts.json()) == 1
@@ -77,7 +76,7 @@ def test_matching_excludes_same_registration_and_opposite_eye(api_client) -> Non
 
     retry = client.post(
         f"/api/v1/iris-enrollments/{repeated.json()['id']}/match",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
     assert retry.status_code == 200
     assert retry.json()["comparison_count"] == 0
@@ -86,13 +85,26 @@ def test_matching_excludes_same_registration_and_opposite_eye(api_client) -> Non
         assert db.query(DuplicateAlert).count() == 0
 
 
-def test_reviewer_endpoints_fail_closed_without_configured_token(api_client, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_officer_endpoints_reject_missing_invalid_and_unconfigured_authentication(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client, _ = api_client
-    monkeypatch.delenv("IRIS_REVIEWER_API_TOKEN", raising=False)
 
-    response = client.get("/api/v1/duplicate-alerts", headers=REVIEW_HEADERS)
+    missing = client.get("/api/v1/duplicate-alerts")
+    invalid = client.get(
+        "/api/v1/duplicate-alerts",
+        headers={"Authorization": "Bearer invalid-token"},
+    )
+    assert missing.status_code == 401
+    assert invalid.status_code == 401
 
-    assert response.status_code == 503
+    monkeypatch.delenv("OFFICER_JWT_SECRET", raising=False)
+    unconfigured = client.get(
+        "/api/v1/duplicate-alerts",
+        headers=auth_headers(client),
+    )
+    assert unconfigured.status_code == 503
 
 
 def test_ranked_results_include_best_candidate_template_per_registration(api_client) -> None:
@@ -107,7 +119,7 @@ def test_ranked_results_include_best_candidate_template_per_registration(api_cli
 
     ranked = client.get(
         f"/api/v1/iris-enrollments/{target.json()['id']}/matches",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
     assert ranked.status_code == 200
     candidates = ranked.json()["results"]
@@ -127,7 +139,7 @@ def test_repeated_matching_reuses_comparison_and_alert_rows(api_client) -> None:
 
     repeated = client.post(
         f"/api/v1/iris-enrollments/{query.json()['id']}/match",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
     assert repeated.status_code == 200
     assert repeated.json()["comparison_count"] == 1
@@ -141,7 +153,7 @@ def test_review_authentication_audit_and_no_registration_mutation(api_client) ->
     _enroll(client, 1, "left")
     candidate_registration = _create_registration(client, "TEST02")
     _enroll(client, candidate_registration, "left")
-    alert = client.get("/api/v1/duplicate-alerts", headers=REVIEW_HEADERS).json()[0]
+    alert = client.get("/api/v1/duplicate-alerts", headers=auth_headers(client)).json()[0]
 
     denied = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
@@ -153,7 +165,7 @@ def test_review_authentication_audit_and_no_registration_mutation(api_client) ->
     )
     review = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
         json={
             "status": "UNDER_REVIEW",
             "expected_status": "PENDING_REVIEW",
@@ -163,12 +175,12 @@ def test_review_authentication_audit_and_no_registration_mutation(api_client) ->
     assert denied.status_code == 401
     assert review.status_code == 200
     assert review.json()["status"] == "UNDER_REVIEW"
-    assert review.json()["reviewed_by"] == "test-reviewer"
-    assert review.json()["review_history"][0]["reviewer_id"] == "test-reviewer"
+    assert review.json()["reviewed_by"] == "00000000-0000-4000-8000-000000000002"
+    assert review.json()["review_history"][0]["reviewer_id"] == "00000000-0000-4000-8000-000000000002"
 
     add_note = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
         json={
             "status": "UNDER_REVIEW",
             "expected_status": "UNDER_REVIEW",
@@ -181,7 +193,7 @@ def test_review_authentication_audit_and_no_registration_mutation(api_client) ->
 
     second_decision = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
         json={
             "status": "DISMISSED",
             "expected_status": "UNDER_REVIEW",
@@ -203,11 +215,11 @@ def test_invalid_review_note_and_status_are_rejected(api_client) -> None:
     _enroll(client, 1, "left")
     candidate_registration = _create_registration(client, "TEST02")
     _enroll(client, candidate_registration, "left")
-    alert = client.get("/api/v1/duplicate-alerts", headers=REVIEW_HEADERS).json()[0]
+    alert = client.get("/api/v1/duplicate-alerts", headers=auth_headers(client)).json()[0]
 
     blank_note = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
         json={
             "status": "UNDER_REVIEW",
             "expected_status": "PENDING_REVIEW",
@@ -216,7 +228,7 @@ def test_invalid_review_note_and_status_are_rejected(api_client) -> None:
     )
     invalid_status = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
         json={
             "status": "REJECTED",
             "expected_status": "PENDING_REVIEW",
@@ -232,7 +244,7 @@ def test_database_unique_constraint_blocks_duplicate_candidate_alert(api_client)
     _enroll(client, 1, "left")
     candidate_registration = _create_registration(client, "TEST02")
     _enroll(client, candidate_registration, "left")
-    alert = client.get("/api/v1/duplicate-alerts", headers=REVIEW_HEADERS).json()[0]
+    alert = client.get("/api/v1/duplicate-alerts", headers=auth_headers(client)).json()[0]
 
     with session_factory() as db:
         duplicate = DuplicateAlert(
@@ -307,7 +319,7 @@ def test_zero_threshold_matches_only_exact_processed_template(api_client, monkey
     response = _enroll(client, new_registration, "left")
     matching_status = client.get(
         f"/api/v1/iris-enrollments/{response.json()['id']}/matching-status",
-        headers=REVIEW_HEADERS,
+        headers=auth_headers(client),
     )
 
     assert response.status_code == 201

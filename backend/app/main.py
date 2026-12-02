@@ -3,6 +3,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.routes.iris_enrollments import router as iris_enrollments_router
 from app.routes.duplicate_detection import router as duplicate_detection_router
+from app.routes.authentication import router as authentication_router
+from app.routes.officers import router as officers_router
 from app.routes.registrations import router as registrations_router
 
 app = FastAPI(title="IrisVote API", version="0.1.0")
@@ -22,3 +24,5 @@ def health_check() -> dict[str, str]:
 app.include_router(registrations_router)
 app.include_router(iris_enrollments_router)
 app.include_router(duplicate_detection_router)
+app.include_router(authentication_router)
+app.include_router(officers_router)

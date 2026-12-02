@@ -57,6 +57,36 @@ export const REVIEW_STATUS_TRANSITIONS: Record<ReviewStatus, readonly ReviewStat
 };
 
 export type AlertSort = "newest" | "lowest_distance";
+export type OfficerRole = "ADMIN" | "REVIEWER" | "VIEWER";
+
+export type Officer = {
+  id: string;
+  full_name: string;
+  username: string;
+  role: OfficerRole;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type OfficerLoginResponse = {
+  access_token: string;
+  token_type: "bearer";
+  expires_at: string;
+  officer: Officer;
+};
+
+export type OfficerAuditEvent = {
+  id: number;
+  actor_officer_id: string | null;
+  target_officer_id: string;
+  action: "BOOTSTRAP_ADMIN_CREATED" | "OFFICER_CREATED" | "ROLE_CHANGED" | "ACTIVATED" | "DEACTIVATED";
+  previous_role: OfficerRole | null;
+  new_role: OfficerRole | null;
+  previous_is_active: boolean | null;
+  new_is_active: boolean | null;
+  created_at: string;
+};
 
 export type MatchingStatus =
   | "ENROLLED"
@@ -123,6 +153,7 @@ export type DuplicateAlertDetail = DuplicateAlert & {
     decision: ReviewStatus;
     note: string;
     reviewer_id: string;
+    reviewer_name: string | null;
     created_at: string;
   }>;
 };
@@ -143,21 +174,27 @@ export type RankedCandidate = {
 
 export class IrisEnrollmentError extends Error {
   enrollment?: IrisEnrollment;
+  status?: number;
 }
 
 async function parseApiResponse<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
     const detail = body?.detail;
-    const message = typeof detail === "string" ? detail : detail?.message;
+    const message = typeof detail === "string"
+      ? detail
+      : Array.isArray(detail)
+        ? detail.map((issue: { msg?: string }) => issue.msg).filter(Boolean).join(" ")
+        : detail?.message;
     const error = new IrisEnrollmentError(message || "The request could not be completed.");
+    error.status = response.status;
     if (detail?.enrollment) error.enrollment = detail.enrollment as IrisEnrollment;
     throw error;
   }
   return body as T;
 }
 
-async function reviewerRequest<T>(
+async function authenticatedRequest<T>(
   path: string,
   token: string,
   init?: RequestInit,
@@ -169,6 +206,66 @@ async function reviewerRequest<T>(
     headers,
   });
   return parseApiResponse<T>(response);
+}
+
+export async function loginOfficer(
+  username: string,
+  password: string,
+): Promise<OfficerLoginResponse> {
+  const response = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  return parseApiResponse<OfficerLoginResponse>(response);
+}
+
+export async function getCurrentOfficer(token: string): Promise<Officer> {
+  return authenticatedRequest<Officer>("/api/v1/auth/me", token);
+}
+
+export async function logoutOfficer(token: string): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) await parseApiResponse<void>(response);
+}
+
+export async function listOfficers(token: string): Promise<Officer[]> {
+  return authenticatedRequest<Officer[]>("/api/v1/officers", token);
+}
+
+export async function listOfficerAuditEvents(token: string): Promise<OfficerAuditEvent[]> {
+  return authenticatedRequest<OfficerAuditEvent[]>("/api/v1/officers/audit-events?limit=100", token);
+}
+
+export async function createOfficer(
+  token: string,
+  payload: {
+    full_name: string;
+    username: string;
+    password: string;
+    role: OfficerRole;
+  },
+): Promise<Officer> {
+  return authenticatedRequest<Officer>("/api/v1/officers", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateOfficer(
+  token: string,
+  officerId: string,
+  payload: { role?: OfficerRole; is_active?: boolean },
+): Promise<Officer> {
+  return authenticatedRequest<Officer>(`/api/v1/officers/${encodeURIComponent(officerId)}`, token, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function listDuplicateAlerts(
@@ -184,15 +281,15 @@ export async function listDuplicateAlerts(
     offset: String(offset),
   });
   if (status) query.set("status", status);
-  return reviewerRequest<DuplicateAlert[]>(`/api/v1/duplicate-alerts?${query}`, token);
+  return authenticatedRequest<DuplicateAlert[]>(`/api/v1/duplicate-alerts?${query}`, token);
 }
 
 export async function getOfficerDashboardSummary(token: string): Promise<OfficerDashboardSummary> {
-  return reviewerRequest<OfficerDashboardSummary>("/api/v1/officer-dashboard/summary", token);
+  return authenticatedRequest<OfficerDashboardSummary>("/api/v1/officer-dashboard/summary", token);
 }
 
 export async function getDuplicateAlert(token: string, alertId: number): Promise<DuplicateAlertDetail> {
-  return reviewerRequest<DuplicateAlertDetail>(`/api/v1/duplicate-alerts/${alertId}`, token);
+  return authenticatedRequest<DuplicateAlertDetail>(`/api/v1/duplicate-alerts/${alertId}`, token);
 }
 
 export async function updateDuplicateAlert(
@@ -202,7 +299,7 @@ export async function updateDuplicateAlert(
   note: string,
   expectedStatus: ReviewStatus,
 ): Promise<DuplicateAlertDetail> {
-  return reviewerRequest<DuplicateAlertDetail>(
+  return authenticatedRequest<DuplicateAlertDetail>(
     `/api/v1/duplicate-alerts/${alertId}/review`,
     token,
     {
@@ -219,7 +316,7 @@ export async function runIrisMatching(token: string, enrollmentId: number): Prom
   potential_match_count: number;
   ranked_candidates: RankedCandidate[];
 }> {
-  return reviewerRequest(`/api/v1/iris-enrollments/${enrollmentId}/match`, token, { method: "POST" });
+  return authenticatedRequest(`/api/v1/iris-enrollments/${enrollmentId}/match`, token, { method: "POST" });
 }
 
 export async function listRegistrations(): Promise<RegistrationSummary[]> {

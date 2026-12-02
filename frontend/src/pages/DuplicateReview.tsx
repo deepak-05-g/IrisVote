@@ -1,8 +1,12 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 
 import { Button } from "../components/ui/button";
+import OfficerManagement from "../components/OfficerManagement";
 import {
+  IrisEnrollmentError,
+  loginOfficer,
+  logoutOfficer,
   getDuplicateAlert,
   getOfficerDashboardSummary,
   listDuplicateAlerts,
@@ -13,6 +17,7 @@ import {
   type AlertSort,
   type DuplicateAlert,
   type DuplicateAlertDetail,
+  type Officer,
   type OfficerDashboardSummary,
   type ReviewStatus,
 } from "../lib/api";
@@ -64,8 +69,11 @@ function summaryCards(summary: OfficerDashboardSummary) {
 }
 
 export default function DuplicateReview() {
-  const [tokenInput, setTokenInput] = useState("");
-  const [reviewerToken, setReviewerToken] = useState("");
+  const [loginUsername, setLoginUsername] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [accessToken, setAccessToken] = useState("");
+  const [accessTokenExpiresAt, setAccessTokenExpiresAt] = useState("");
+  const [officer, setOfficer] = useState<Officer | null>(null);
   const [summary, setSummary] = useState<OfficerDashboardSummary | null>(null);
   const [alerts, setAlerts] = useState<DuplicateAlert[]>([]);
   const [hasMoreAlerts, setHasMoreAlerts] = useState(false);
@@ -80,6 +88,41 @@ export default function DuplicateReview() {
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [isDetailLoading, setIsDetailLoading] = useState(false);
+
+  const expireSession = useCallback(() => {
+    setAccessToken("");
+    setAccessTokenExpiresAt("");
+    setOfficer(null);
+    setSummary(null);
+    setAlerts([]);
+    setHasMoreAlerts(false);
+    setSelected(null);
+    setNote("");
+    setError("");
+    setMessage("");
+    setMatchMessage("");
+  }, []);
+
+  const handleRequestError = useCallback((requestError: unknown, fallback: string) => {
+    if (requestError instanceof IrisEnrollmentError && requestError.status === 401) {
+      expireSession();
+      setError("Your officer session expired or was revoked. Please sign in again.");
+    } else {
+      setError(getErrorMessage(requestError, fallback));
+    }
+  }, [expireSession]);
+
+  const handleUnauthorized = useCallback(() => {
+    expireSession();
+    setError("Your officer session expired or was revoked. Please sign in again.");
+  }, [expireSession]);
+
+  useEffect(() => {
+    if (!accessToken || !accessTokenExpiresAt) return undefined;
+    const expiresIn = new Date(accessTokenExpiresAt).getTime() - Date.now();
+    const timeout = window.setTimeout(handleUnauthorized, Math.max(0, expiresIn));
+    return () => window.clearTimeout(timeout);
+  }, [accessToken, accessTokenExpiresAt, handleUnauthorized]);
 
   async function loadDashboard(
     token: string,
@@ -99,7 +142,7 @@ export default function DuplicateReview() {
       setHasMoreAlerts(nextAlerts.length === ALERT_PAGE_SIZE);
       return true;
     } catch (requestError) {
-      setError(getErrorMessage(requestError, "The officer dashboard could not be loaded."));
+      handleRequestError(requestError, "The officer dashboard could not be loaded.");
       return false;
     } finally {
       setIsLoading(false);
@@ -108,28 +151,38 @@ export default function DuplicateReview() {
 
   async function connect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const suppliedToken = tokenInput.trim();
-    if (!suppliedToken) return;
+    if (!loginUsername.trim() || !loginPassword) return;
+    setIsLoading(true);
     setMessage("");
-    if (await loadDashboard(suppliedToken, statusFilter, sortBy)) {
-      setReviewerToken(suppliedToken);
-      setSelected(null);
-      setMessage("Dashboard loaded from persisted registration, enrollment and alert records.");
+    setError("");
+    try {
+      const session = await loginOfficer(loginUsername.trim(), loginPassword);
+      if (await loadDashboard(session.access_token, statusFilter, sortBy)) {
+        setAccessToken(session.access_token);
+        setAccessTokenExpiresAt(session.expires_at);
+        setOfficer(session.officer);
+        setLoginPassword("");
+        setMessage(`Welcome, ${session.officer.full_name}. Dashboard records are current.`);
+      }
+    } catch (requestError) {
+      setError(getErrorMessage(requestError, "Sign in could not be completed."));
+    } finally {
+      setIsLoading(false);
     }
   }
 
   async function openAlert(alertId: number) {
-    if (!reviewerToken) return;
+    if (!accessToken) return;
     setIsDetailLoading(true);
     setError("");
     setMessage("");
     try {
-      const detail = await getDuplicateAlert(reviewerToken, alertId);
+      const detail = await getDuplicateAlert(accessToken, alertId);
       setSelected(detail);
       setDecision(detail.status);
       setNote("");
     } catch (requestError) {
-      setError(getErrorMessage(requestError, "Could not load alert details."));
+      handleRequestError(requestError, "Could not load alert details.");
     } finally {
       setIsDetailLoading(false);
     }
@@ -137,7 +190,7 @@ export default function DuplicateReview() {
 
   async function saveReview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected || !reviewerToken || note.trim().length < MIN_REVIEW_NOTE_LENGTH) return;
+    if (!selected || !accessToken || note.trim().length < MIN_REVIEW_NOTE_LENGTH) return;
     if (
       decision !== selected.status
       && !window.confirm(
@@ -153,7 +206,7 @@ export default function DuplicateReview() {
     setMessage("");
     try {
       const updated = await updateDuplicateAlert(
-        reviewerToken,
+        accessToken,
         selected.id,
         decision,
         note.trim(),
@@ -161,10 +214,10 @@ export default function DuplicateReview() {
       );
       setSelected(updated);
       setNote("");
-      await loadDashboard(reviewerToken, statusFilter, sortBy);
+      await loadDashboard(accessToken, statusFilter, sortBy);
       setMessage("Review decision and audit entry saved. No registration was changed.");
     } catch (requestError) {
-      setError(getErrorMessage(requestError, "Review decision could not be saved."));
+      handleRequestError(requestError, "Review decision could not be saved.");
     } finally {
       setIsLoading(false);
     }
@@ -173,32 +226,32 @@ export default function DuplicateReview() {
   async function retryMatching(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const id = Number(enrollmentId);
-    if (!reviewerToken || !Number.isInteger(id) || id < 1) return;
+    if (!accessToken || !Number.isInteger(id) || id < 1) return;
     setIsLoading(true);
     setError("");
     setMatchMessage("");
     try {
-      const result = await runIrisMatching(reviewerToken, id);
+      const result = await runIrisMatching(accessToken, id);
       setMatchMessage(
         `${result.matching_status}: ${result.comparison_count} template comparison(s); ` +
         `${result.potential_match_count} potential candidate registration(s).`,
       );
-      await loadDashboard(reviewerToken, statusFilter, sortBy);
+      await loadDashboard(accessToken, statusFilter, sortBy);
     } catch (requestError) {
-      setError(getErrorMessage(requestError, "Matching could not be run."));
+      handleRequestError(requestError, "Matching could not be run.");
     } finally {
       setIsLoading(false);
     }
   }
 
   async function loadMoreAlerts() {
-    if (!reviewerToken || isLoading) return;
+    if (!accessToken || isLoading) return;
     setIsLoading(true);
     setError("");
     try {
       const selectedStatus = statusFilter === "ALL" ? undefined : statusFilter;
       const nextAlerts = await listDuplicateAlerts(
-        reviewerToken,
+        accessToken,
         selectedStatus,
         sortBy,
         ALERT_PAGE_SIZE,
@@ -207,7 +260,7 @@ export default function DuplicateReview() {
       setAlerts((current) => [...current, ...nextAlerts]);
       setHasMoreAlerts(nextAlerts.length === ALERT_PAGE_SIZE);
     } catch (requestError) {
-      setError(getErrorMessage(requestError, "More alerts could not be loaded."));
+      handleRequestError(requestError, "More alerts could not be loaded.");
     } finally {
       setIsLoading(false);
     }
@@ -215,37 +268,41 @@ export default function DuplicateReview() {
 
   async function changeStatusFilter(value: StatusFilter) {
     setStatusFilter(value);
-    if (reviewerToken) await loadDashboard(reviewerToken, value, sortBy);
+    if (accessToken) await loadDashboard(accessToken, value, sortBy);
   }
 
   async function changeSort(value: AlertSort) {
     setSortBy(value);
-    if (reviewerToken) await loadDashboard(reviewerToken, statusFilter, value);
+    if (accessToken) await loadDashboard(accessToken, statusFilter, value);
   }
 
-  function disconnect() {
-    setReviewerToken("");
-    setTokenInput("");
-    setSummary(null);
-    setAlerts([]);
-    setHasMoreAlerts(false);
-    setSelected(null);
-    setNote("");
-    setMessage("");
-    setError("");
-    setMatchMessage("");
+  async function disconnect() {
+    let revocationFailed = false;
+    try {
+      await logoutOfficer(accessToken);
+    } catch {
+      revocationFailed = true;
+    } finally {
+      expireSession();
+    }
+    if (revocationFailed) {
+      setError("Signed out on this device, but server revocation could not be confirmed. The token expires shortly.");
+    } else {
+      setMessage("Signed out and revoked the access token.");
+    }
   }
 
   const registrationsAreEmpty = summary !== null
     && summary.total_registrations === 0
     && summary.total_iris_enrollments === 0
     && summary.total_duplicate_alerts === 0;
+  const canReview = officer?.role === "ADMIN" || officer?.role === "REVIEWER";
 
   return (
     <main className="registration-shell officer-dashboard">
       <a className="back-link" href="/">← Back to IrisVote</a>
       <header className="registration-heading">
-        <p className="eyebrow">Stage 5 · Officer investigation</p>
+        <p className="eyebrow">Stage 6 · Secure officer workspace</p>
         <h1>Officer investigation dashboard.</h1>
         <p>
           Review persisted potential duplicate alerts and their source records.
@@ -254,33 +311,50 @@ export default function DuplicateReview() {
         </p>
       </header>
 
-      <form className="review-access" onSubmit={connect}>
-        <label className="full-width" htmlFor="reviewer-token">Development-only shared reviewer token
-          <input
-            id="reviewer-token"
-            type="password"
-            autoComplete="off"
-            value={tokenInput}
-            onChange={(event) => setTokenInput(event.target.value)}
-            placeholder="Configured by the IrisVote administrator"
-            required
-          />
-        </label>
-        <Button type="submit" disabled={isLoading}>
-          {isLoading ? "Loading dashboard…" : "Load officer dashboard"}
-        </Button>
-        {reviewerToken && <Button type="button" onClick={disconnect}>Disconnect</Button>}
-        <small>
-          Prototype access uses one shared token held in page memory. It is not
-          officer identity or role-based authorization; production requires
-          proper officer authentication and authorization.
-        </small>
-      </form>
+      {officer && accessToken && (
+        <div className="officer-session">
+          <p>Signed in as <strong>{officer.full_name}</strong> · {officer.role}</p>
+          <Button type="button" disabled={isLoading} onClick={() => void disconnect()}>
+            Sign out
+          </Button>
+        </div>
+      )}
+      {!accessToken && (
+        <form className="officer-login-form" onSubmit={(event) => void connect(event)}>
+          <p className="eyebrow">Officer sign in</p>
+          <label htmlFor="officer-login-username">Username or email
+            <input
+              id="officer-login-username"
+              type="text"
+              autoComplete="username"
+              value={loginUsername}
+              onChange={(event) => setLoginUsername(event.target.value)}
+              maxLength={120}
+              required
+            />
+          </label>
+          <label htmlFor="officer-login-password">Password
+            <input
+              id="officer-login-password"
+              type="password"
+              autoComplete="current-password"
+              value={loginPassword}
+              onChange={(event) => setLoginPassword(event.target.value)}
+              maxLength={128}
+              required
+            />
+          </label>
+          <Button type="submit" disabled={isLoading || !loginUsername.trim() || !loginPassword}>
+            {isLoading ? "Signing in…" : "Sign in"}
+          </Button>
+          <small>Access tokens are short-lived and held in memory only. Reloading this page signs you out.</small>
+        </form>
+      )}
 
       {error && <p className="form-message error" role="alert">{error}</p>}
       {message && <p className="form-message success" role="status">{message}</p>}
 
-      {reviewerToken && summary && (
+      {accessToken && summary && (
         <section className="dashboard-summary" aria-labelledby="summary-title" aria-busy={isLoading}>
           <div className="dashboard-section-heading">
             <div>
@@ -305,23 +379,25 @@ export default function DuplicateReview() {
         </section>
       )}
 
-      {reviewerToken && (
+      {accessToken && (
         <>
-          <form className="review-matcher" onSubmit={retryMatching}>
-            <label htmlFor="retry-enrollment-id">Authorized matching retry · enrollment ID
-              <input
-                id="retry-enrollment-id"
-                type="number"
-                min="1"
-                value={enrollmentId}
-                onChange={(event) => setEnrollmentId(event.target.value)}
-                required
-              />
-            </label>
-            <Button type="submit" disabled={isLoading || !enrollmentId}>
-              {isLoading ? "Working…" : "Run matching retry"}
-            </Button>
-          </form>
+          {canReview && (
+            <form className="review-matcher" onSubmit={(event) => void retryMatching(event)}>
+              <label htmlFor="retry-enrollment-id">Authorized matching retry · enrollment ID
+                <input
+                  id="retry-enrollment-id"
+                  type="number"
+                  min="1"
+                  value={enrollmentId}
+                  onChange={(event) => setEnrollmentId(event.target.value)}
+                  required
+                />
+              </label>
+              <Button type="submit" disabled={isLoading || !enrollmentId}>
+                {isLoading ? "Working…" : "Run matching retry"}
+              </Button>
+            </form>
+          )}
           {matchMessage && <p className="form-message success" role="status">{matchMessage}</p>}
 
           <div className="review-layout officer-workspace" aria-busy={isLoading}>
@@ -453,36 +529,42 @@ export default function DuplicateReview() {
                     <p>Lower distance means more similar for this algorithm; it is not a confidence score or proof of identity.</p>
                   </div>
 
-                  <form className="dashboard-review-form" onSubmit={saveReview}>
-                    <h3>Record investigation action</h3>
-                    <label htmlFor="review-status">Review action
-                      <select
-                        id="review-status"
-                        value={decision}
-                        onChange={(event) => setDecision(event.target.value as ReviewStatus)}
-                      >
-                        {availableStatuses(selected.status).map((statusValue) => (
-                          <option key={statusValue} value={statusValue}>
-                            {REVIEW_STATUS_OPTIONS.find((option) => option.value === statusValue)?.label ?? statusValue}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label htmlFor="review-note">Decision note (at least {MIN_REVIEW_NOTE_LENGTH} characters)
-                      <textarea
-                        id="review-note"
-                        value={note}
-                        onChange={(event) => setNote(event.target.value)}
-                        minLength={MIN_REVIEW_NOTE_LENGTH}
-                        maxLength={2000}
-                        required
-                      />
-                    </label>
-                    <Button type="submit" disabled={isLoading || note.trim().length < MIN_REVIEW_NOTE_LENGTH}>
-                      {actionLabel(decision, selected.status)}
-                    </Button>
-                    <small>Changes are audited. No review action changes a registration.</small>
-                  </form>
+                  {canReview ? (
+                    <form className="dashboard-review-form" onSubmit={(event) => void saveReview(event)}>
+                      <h3>Record investigation action</h3>
+                      <label htmlFor="review-status">Review action
+                        <select
+                          id="review-status"
+                          value={decision}
+                          onChange={(event) => setDecision(event.target.value as ReviewStatus)}
+                        >
+                          {availableStatuses(selected.status).map((statusValue) => (
+                            <option key={statusValue} value={statusValue}>
+                              {REVIEW_STATUS_OPTIONS.find((option) => option.value === statusValue)?.label ?? statusValue}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label htmlFor="review-note">Decision note (at least {MIN_REVIEW_NOTE_LENGTH} characters)
+                        <textarea
+                          id="review-note"
+                          value={note}
+                          onChange={(event) => setNote(event.target.value)}
+                          minLength={MIN_REVIEW_NOTE_LENGTH}
+                          maxLength={2000}
+                          required
+                        />
+                      </label>
+                      <Button type="submit" disabled={isLoading || note.trim().length < MIN_REVIEW_NOTE_LENGTH}>
+                        {actionLabel(decision, selected.status)}
+                      </Button>
+                      <small>Changes are audited. No review action changes a registration.</small>
+                    </form>
+                  ) : (
+                    <p className="dashboard-empty" role="status">
+                      This VIEWER account has read-only access. Review decisions require a REVIEWER or ADMIN role.
+                    </p>
+                  )}
 
                   <div className="review-history" aria-labelledby="audit-title">
                     <h3 id="audit-title">Review history</h3>
@@ -494,7 +576,9 @@ export default function DuplicateReview() {
                           <li key={event.id}>
                             <strong>Decision: {formatStatus(event.decision)}</strong>
                             <span>{formatStatus(event.previous_status)} → {formatStatus(event.new_status)}</span>
-                            <span>{event.reviewer_id} · {formatDate(event.created_at)}</span>
+                            <span>
+                              {event.reviewer_name ?? event.reviewer_id} · {formatDate(event.created_at)}
+                            </span>
                             <p>{event.note}</p>
                           </li>
                         ))}
@@ -506,6 +590,13 @@ export default function DuplicateReview() {
             </section>
           </div>
         </>
+      )}
+      {accessToken && officer?.role === "ADMIN" && (
+        <OfficerManagement
+          token={accessToken}
+          currentOfficer={officer}
+          onUnauthorized={handleUnauthorized}
+        />
       )}
     </main>
   );

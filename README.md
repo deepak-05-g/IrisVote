@@ -161,26 +161,25 @@ alerts; reviewers can set `UNDER_REVIEW`,
 reviewer identity and timestamps are retained in an audit history. These
 decisions never change, suspend or delete a registration.
 
-Duplicate alert, ranked candidate and review endpoints require
-`Authorization: Bearer <token>`. Configure `IRIS_REVIEWER_API_TOKEN` on the
-backend and `IRIS_REVIEWER_ID` for the audit actor. Generate a local token with:
+Officer dashboard, matching and review endpoints require an individually
+authenticated account and a short-lived access token. The legacy shared
+`IRIS_REVIEWER_API_TOKEN` is no longer used.
 
-```powershell
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-```
+The officer endpoints include:
 
-Enter the token in the review page; it remains in page memory only. This is a
-single shared prototype reviewer credential, not account-based identity or
-role management. The reviewer endpoints are:
-
-- `POST /api/v1/iris-enrollments/{id}/match` — authorized manual retry and
-  ranked candidate results.
-- `GET /api/v1/iris-enrollments/{id}/matching-status` — authorized match status.
-- `GET /api/v1/iris-enrollments/{id}/matches` — authorized ranked candidates.
-- `GET /api/v1/duplicate-alerts` and `GET /api/v1/duplicate-alerts/{id}` —
-  authorized alert queue and details.
-- `PATCH /api/v1/duplicate-alerts/{id}/review` — authorized review decision
-  and audit event.
+- `POST /api/v1/auth/login`, `GET /api/v1/auth/me` and
+  `POST /api/v1/auth/logout` — authenticate, inspect the current identity and
+  revoke that officer's access tokens.
+- `POST /api/v1/iris-enrollments/{id}/match` — administrator/reviewer matching
+  retry.
+- `GET /api/v1/iris-enrollments/{id}/matching-status` and
+  `GET /api/v1/iris-enrollments/{id}/matches` — authenticated match status and
+  ranked candidates.
+- `GET /api/v1/officer-dashboard/summary`, `GET /api/v1/duplicate-alerts` and
+  `GET /api/v1/duplicate-alerts/{id}` — authenticated dashboard and alert data.
+- `PATCH /api/v1/duplicate-alerts/{id}/review` — administrator/reviewer
+  decision and audit event.
+- `/api/v1/officers` — administrator-only account administration.
 
 Public enrollment responses omit matching status, failure details, candidate
 counts and scores; these are restricted to the authorized reviewer endpoints.
@@ -193,11 +192,8 @@ it excludes image processing, decryption, database access and API overhead. It
 is a small unit-level measurement, not a production-scale estimate. No
 recognition accuracy or error-rate claims are made.
 
-The application still has no full user authentication, distinct reviewer
-accounts, or production authorization system. Stage 4 matching and Stage 5
-dashboard/review endpoints use the configured shared bearer token. Enrollment
-and registration flows remain prototype endpoints. Do not expose the app
-publicly or use real voter data; it is not security-certified for sensitive
+Registration and iris enrollment remain prototype endpoints. Do not expose the
+app publicly or use real voter data; it is not security-certified for sensitive
 biometric deployment.
 
 ## Officer investigation dashboard (Stage 5)
@@ -211,13 +207,12 @@ The “lowest distance first” sort uses the actual normalized Hamming distance
 lower means more similar for this unvalidated algorithm and is not a confidence
 score.
 
-The dashboard uses the same development-only shared bearer token described
-above. It is not officer authentication or role-based authorization; production
-deployment requires a proper identity provider, officer/admin roles, secure
-session management and operational security review. Do not treat this prototype
-as secure for real election operations.
+The dashboard uses the individual officer authentication and role checks
+described in Stage 6. Do not treat this prototype as secure for real election
+operations.
 
-Dashboard API endpoints (all require the configured reviewer bearer token):
+Dashboard API endpoints require an authenticated officer; review mutations are
+restricted to administrators and reviewers:
 
 - `GET /api/v1/officer-dashboard/summary` — persisted registration, enrollment
   and per-status alert counts.
@@ -239,12 +234,117 @@ time; date of birth, address, contact data, iris templates and image files are
 not included in dashboard responses.
 
 Stage 5 reuses the Stage 4 `duplicate_alerts` and `duplicate_alert_reviews`
-schema. No additional database migration is required.
+schema. Stage 6 adds officer accounts and account-audit tables; the migration
+also adds an optional officer foreign key to review history without rewriting
+or deleting any existing review records.
+
+## Officer authentication and access control (Stage 6)
+
+Officer passwords are stored as Argon2id hashes. Login issues an HS256-signed
+JWT with a configurable lifetime of 1–60 minutes (15 minutes by default).
+Tokens are kept in frontend memory only and are lost when the page is reloaded.
+Logout and account role/status changes increment the officer's token version,
+revoking previously issued tokens on their next request. There are no refresh
+tokens or public self-registration endpoints.
+
+Roles:
+
+| Role | Dashboard and alert reads | Matching retry and alert review | Officer account management |
+| --- | --- | --- | --- |
+| `ADMIN` | Yes | Yes | Yes |
+| `REVIEWER` | Yes | Yes | No |
+| `VIEWER` | Read-only | No | No |
+
+All role decisions are enforced by backend dependencies. Account creation,
+role changes and activation/deactivation are recorded in an append-only
+officer audit table. An administrator cannot change their own role or status,
+and the backend prevents demoting or deactivating the last active
+administrator. Account deactivation and role changes revoke that account's
+existing access tokens.
+
+### Configure and create the initial administrator
+
+1. Copy `.env.example` to `.env` if needed. Do not overwrite an existing
+   `.env`, and never commit it.
+2. Generate `OFFICER_JWT_SECRET` locally (PowerShell):
+
+   ```powershell
+   python -c "import secrets; print(secrets.token_urlsafe(48))"
+   ```
+
+   Put the generated value in the ignored local `.env`. The backend refuses
+   to issue or accept tokens unless the secret contains at least 32 bytes.
+3. Configure the local `DATABASE_URL` and PostgreSQL development settings in
+   `.env`, then start the existing database container:
+
+   ```powershell
+   docker compose up -d postgres
+   ```
+4. From `backend`, apply additive migrations:
+
+   ```powershell
+   python -m alembic upgrade head
+   ```
+5. From `backend`, create the first administrator using hidden password
+   prompts. The command refuses to run once any officer account exists and
+   never accepts a password as a command-line argument:
+
+   ```powershell
+   python -m app.cli create-admin
+   ```
+6. Start the API and frontend using the project's existing development
+   commands from separate terminals:
+
+   ```powershell
+   Set-Location backend
+   python -m uvicorn app.main:app --reload
+   ```
+
+   ```powershell
+   Set-Location frontend
+   npm run dev
+   ```
+
+   Open `http://localhost:5173/duplicate-review` and sign in. The administrator
+   can create reviewer and viewer accounts in the dashboard. Sign in as each
+   role to verify its controls; the API independently returns HTTP 403 for
+   disallowed operations. No password or access token is stored in browser
+   local storage.
+
+Run backend tests from `backend`:
+
+```powershell
+Set-Location backend
+python -m pytest -q
+```
+
+Run frontend checks from `frontend`:
+
+```powershell
+Set-Location frontend
+npm run build
+npm run lint
+```
+
+Environment settings:
+
+- `OFFICER_JWT_SECRET` — required random signing secret; keep it private.
+- `OFFICER_ACCESS_TOKEN_MINUTES` — access-token lifetime, 1–60 minutes.
+- `OFFICER_LOGIN_MAX_ATTEMPTS` — failed attempts before temporary throttling
+  (default 5).
+- `OFFICER_LOGIN_WINDOW_SECONDS` — rate-limit window (default 300 seconds).
+
+Login throttling is in-process and keyed by the direct client address; it
+resets on application restart and is not shared across multiple workers or
+instances. A production deployment needs a shared rate-limit store, TLS,
+managed secret rotation, trusted proxy configuration, monitoring, recovery
+procedures and a security review. This academic prototype is not government-
+grade or production-ready. Never use real voter, election or biometric data.
 
 ## Database setup
 
-Copy `.env.example` to `.env` and set a local development password. Start
-PostgreSQL with:
+If `.env` does not already exist, copy `.env.example` to `.env` and set local
+development values; do not overwrite an existing file. Start PostgreSQL with:
 
 ```powershell
 docker compose up -d postgres
@@ -258,6 +358,6 @@ repository.
 ## Run the application
 
 Run the frontend and backend in separate terminals. The frontend provides
-synthetic registration, Stage 3 iris enrollment and the Stage 5 officer
-investigation dashboard.
+synthetic registration, Stage 3 iris enrollment and the Stage 6 authenticated
+officer investigation dashboard.
 Polling verification remains a future stage.
