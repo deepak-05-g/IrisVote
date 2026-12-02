@@ -38,6 +38,72 @@ export type IrisEnrollment = {
   created_at: string;
 };
 
+export type ReviewStatus =
+  | "PENDING_REVIEW"
+  | "UNDER_REVIEW"
+  | "CONFIRMED_POTENTIAL_DUPLICATE"
+  | "DISMISSED"
+  | "ESCALATED";
+
+export type MatchingStatus =
+  | "ENROLLED"
+  | "MATCHING"
+  | "MATCHED_REVIEW_REQUIRED"
+  | "NO_POTENTIAL_MATCH"
+  | "MATCHING_FAILED";
+
+export type RegistrationRecord = {
+  id: number;
+  synthetic_voter_id: string;
+  full_name: string;
+  status: string;
+};
+
+export type DuplicateAlert = {
+  id: number;
+  enrollment_id: number;
+  candidate_registration_id: number;
+  candidate_enrollment_id: number;
+  query_registration: RegistrationRecord;
+  candidate_registration: RegistrationRecord;
+  score: number;
+  threshold: number;
+  valid_bits: number;
+  angular_shift: number;
+  eye_side: "left" | "right";
+  status: ReviewStatus;
+  algorithm_version: string;
+  review_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+};
+
+export type DuplicateAlertDetail = DuplicateAlert & {
+  review_history: Array<{
+    id: number;
+    previous_status: string;
+    new_status: ReviewStatus;
+    note: string;
+    reviewer_id: string;
+    created_at: string;
+  }>;
+};
+
+export type RankedCandidate = {
+  candidate_registration_id: number;
+  candidate_enrollment_id: number;
+  candidate_voter_id: string;
+  candidate_name: string;
+  registration_status: string;
+  score: number;
+  threshold: number;
+  valid_bits: number;
+  angular_shift: number;
+  eye_side: "left" | "right";
+  potential_match: boolean;
+};
+
 export class IrisEnrollmentError extends Error {
   enrollment?: IrisEnrollment;
 }
@@ -52,6 +118,54 @@ async function parseApiResponse<T>(response: Response): Promise<T> {
     throw error;
   }
   return body as T;
+}
+
+async function reviewerRequest<T>(
+  path: string,
+  token: string,
+  init?: RequestInit,
+): Promise<T> {
+  const headers = new Headers(init?.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    headers,
+  });
+  return parseApiResponse<T>(response);
+}
+
+export async function listDuplicateAlerts(token: string): Promise<DuplicateAlert[]> {
+  return reviewerRequest<DuplicateAlert[]>("/api/v1/duplicate-alerts", token);
+}
+
+export async function getDuplicateAlert(token: string, alertId: number): Promise<DuplicateAlertDetail> {
+  return reviewerRequest<DuplicateAlertDetail>(`/api/v1/duplicate-alerts/${alertId}`, token);
+}
+
+export async function updateDuplicateAlert(
+  token: string,
+  alertId: number,
+  status: ReviewStatus,
+  note: string,
+): Promise<DuplicateAlertDetail> {
+  return reviewerRequest<DuplicateAlertDetail>(
+    `/api/v1/duplicate-alerts/${alertId}/review`,
+    token,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status, note }),
+    },
+  );
+}
+
+export async function runIrisMatching(token: string, enrollmentId: number): Promise<{
+  matching_status: MatchingStatus;
+  comparison_count: number;
+  potential_match_count: number;
+  ranked_candidates: RankedCandidate[];
+}> {
+  return reviewerRequest(`/api/v1/iris-enrollments/${enrollmentId}/match`, token, { method: "POST" });
 }
 
 export async function listRegistrations(): Promise<RegistrationSummary[]> {

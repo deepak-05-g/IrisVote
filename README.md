@@ -1,9 +1,10 @@
 # IrisVote
 
 IrisVote is an academic prototype using synthetic voter registrations and iris
-image preprocessing. Stage 3 enrolls left/right research or consented test iris
-images. It does not implement iris matching, liveness detection, voting, or
-automatic rejection.
+image processing. Stage 3 enrolls left/right research or consented test iris
+images. Stage 4 compares same-eye templates and raises provisional potential
+duplicate alerts for human review. It does not implement liveness detection or
+voting, and it never automatically rejects a registration.
 
 ## Technology
 
@@ -117,9 +118,9 @@ responses never include either template or mask.
 This is a conventional prototype pipeline, not a validated biometric product.
 The segmentation is circular and may fail on off-axis, occluded, visible-light,
 or poor-quality images. The validity mask handles intensity outliers/reflection
-samples only; eyelid/eyelash segmentation, liveness detection, accuracy
-evaluation, and duplicate matching are not implemented. Processing success is
-not proof of identity. No performance or recognition accuracy claims are made.
+samples only; eyelid/eyelash segmentation, liveness detection, and dataset-based
+accuracy evaluation are not implemented. Processing success is not proof of
+identity.
 
 The enrollment APIs are:
 
@@ -129,12 +130,74 @@ The enrollment APIs are:
 - `GET /api/v1/registrations/{id}/iris-enrollments` — enrollment history.
 - `GET /api/v1/iris-enrollments/{id}` — processing status.
 
-The application currently has no user authentication or authorization layer
-and is intended for local synthetic/authorized research testing only. Do not
-expose it to a public network or use real voter data. In addition, the
-application is not independently security-certified; encryption-key handling
-and access controls must be strengthened before any deployment with sensitive
-biometric data.
+## Iris matching and duplicate review (Stage 4)
+
+After a successful enrollment, the service searches previously processed
+templates from other registrations for the **same eye side**. It excludes every
+template associated with the query registration. For registrations with
+multiple templates for an eye, it compares all eligible templates and ranks
+each candidate registration by its lowest observed distance. The binary
+templates use masked normalized Hamming distance: differing valid code bits
+divided by overlapping valid bits. The candidate code and mask are circularly
+shifted together over ±8 angular columns to account for limited image
+rotation. Lower distance means more similar; the score is not a probability or
+proof of identity.
+
+`IRIS_MATCH_THRESHOLD` configures the investigation cutoff as a distance from
+0 to 0.5. The default `0.30` in `.env.example` is **provisional and unvalidated**,
+not a scientifically established value. No suitably licensed dataset was
+available for this implementation to evaluate genuine/impostor distributions
+or false-match/false-non-match rates. Obtain dataset access and evaluate the
+algorithm before changing the prototype into any operational use. The actual
+distance, threshold, valid bit count, rotation shift and algorithm version are
+stored for each template comparison. Only the best qualifying template pair
+per candidate registration creates a unique alert for a query enrollment.
+
+Enrollment matching states include `MATCHING`, `MATCHED_REVIEW_REQUIRED`,
+`NO_POTENTIAL_MATCH` and `MATCHING_FAILED`. A match failure does not undo a
+successfully saved enrollment. Potential matches create `PENDING_REVIEW`
+alerts; reviewers can set `UNDER_REVIEW`,
+`CONFIRMED_POTENTIAL_DUPLICATE`, `DISMISSED` or `ESCALATED`. Review notes,
+reviewer identity and timestamps are retained in an audit history. These
+decisions never change, suspend or delete a registration.
+
+Duplicate alert, ranked candidate and review endpoints require
+`Authorization: Bearer <token>`. Configure `IRIS_REVIEWER_API_TOKEN` on the
+backend and `IRIS_REVIEWER_ID` for the audit actor. Generate a local token with:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Enter the token in the review page; it remains in page memory only. This is a
+single shared prototype reviewer credential, not account-based identity or
+role management. The reviewer endpoints are:
+
+- `POST /api/v1/iris-enrollments/{id}/match` — authorized manual retry and
+  ranked candidate results.
+- `GET /api/v1/iris-enrollments/{id}/matching-status` — authorized match status.
+- `GET /api/v1/iris-enrollments/{id}/matches` — authorized ranked candidates.
+- `GET /api/v1/duplicate-alerts` and `GET /api/v1/duplicate-alerts/{id}` —
+  authorized alert queue and details.
+- `PATCH /api/v1/duplicate-alerts/{id}/review` — authorized review decision
+  and audit event.
+
+Public enrollment responses omit matching status, failure details, candidate
+counts and scores; these are restricted to the authorized reviewer endpoints.
+
+On this development host (Windows 11 Home, Intel Core i5-13500HX, Python 3.13.7,
+OpenCV 4.12.0), masked comparison of one already-processed template against 10
+synthetic, algorithm-generated candidate templates took **0.007059 seconds**
+for 10 comparisons in one run. This measures the NumPy comparison loop only;
+it excludes image processing, decryption, database access and API overhead. It
+is a small unit-level measurement, not a production-scale estimate. No
+recognition accuracy or error-rate claims are made.
+
+The application still has no full user authentication, distinct reviewer
+accounts, or production authorization system. Only the Stage 4 review/matching
+endpoints use the configured shared bearer token. Enrollment and registration
+flows remain prototype endpoints. Do not expose the app publicly or use real
+voter data; it is not security-certified for sensitive biometric deployment.
 
 ## Database setup
 
@@ -153,5 +216,5 @@ repository.
 ## Run the application
 
 Run the frontend and backend in separate terminals. The frontend provides
-synthetic registration and Stage 3 iris enrollment. Duplicate matching and
-review are future stages.
+synthetic registration, Stage 3 iris enrollment and Stage 4 duplicate review.
+Polling verification remains a future stage.

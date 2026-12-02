@@ -1,0 +1,291 @@
+import pytest
+from sqlalchemy.exc import IntegrityError
+
+from app.models.iris_enrollment import IrisEnrollment
+from app.models.iris_match import DuplicateAlert, IrisMatchResult
+from app.models.registration import Registration
+from tests.iris_fixtures import synthetic_iris_png
+
+REVIEW_HEADERS = {"Authorization": "Bearer test-reviewer-token"}
+
+
+def _create_registration(client, suffix: str) -> int:
+    response = client.post(
+        "/api/v1/registrations",
+        json={
+            "synthetic_voter_id": f"IV-{suffix}",
+            "full_name": f"Synthetic {suffix}",
+            "date_of_birth": "1990-04-12",
+            "address": "Synthetic test address",
+        },
+    )
+    assert response.status_code == 201
+    return response.json()["id"]
+
+
+def _enroll(client, registration_id: int, eye_side: str, image: bytes | None = None):
+    return client.post(
+        f"/api/v1/registrations/{registration_id}/iris-enrollments",
+        data={"eye_side": eye_side},
+        files={"file": ("synthetic-eye.png", image or synthetic_iris_png(), "image/png")},
+    )
+
+
+def test_new_enrollment_searches_existing_same_eye_and_creates_review_alert(api_client) -> None:
+    client, session_factory = api_client
+    first = _enroll(client, 1, "left")
+    assert first.status_code == 201
+    assert "matching_status" not in first.json()
+    assert "potential_match_count" not in first.json()
+    second_registration = _create_registration(client, "TEST02")
+
+    second = _enroll(client, second_registration, "left")
+    assert second.status_code == 201
+    status_path = f"/api/v1/iris-enrollments/{second.json()['id']}/matching-status"
+    assert client.get(status_path).status_code == 401
+    matching_status = client.get(status_path, headers=REVIEW_HEADERS)
+    assert matching_status.status_code == 200
+    assert matching_status.json()["matching_status"] == "MATCHED_REVIEW_REQUIRED"
+    assert matching_status.json()["potential_match_count"] == 1
+
+    denied = client.get("/api/v1/duplicate-alerts")
+    alerts = client.get("/api/v1/duplicate-alerts", headers=REVIEW_HEADERS)
+    assert denied.status_code == 401
+    assert alerts.status_code == 200
+    assert len(alerts.json()) == 1
+    assert alerts.json()[0]["score"] == 0.0
+    assert alerts.json()[0]["threshold"] == 0.3
+    assert alerts.json()[0]["status"] == "PENDING_REVIEW"
+    assert alerts.json()[0]["query_registration"]["id"] == second_registration
+    assert alerts.json()[0]["candidate_registration"]["id"] == 1
+
+    with session_factory() as db:
+        results = db.query(IrisMatchResult).all()
+        assert len(results) == 1
+        assert results[0].normalized_hamming_distance == 0
+
+
+def test_matching_excludes_same_registration_and_opposite_eye(api_client) -> None:
+    client, session_factory = api_client
+    _enroll(client, 1, "left")
+    repeated = _enroll(client, 1, "left")
+    assert repeated.status_code == 201
+
+    right_registration = _create_registration(client, "TEST02")
+    right = _enroll(client, right_registration, "right")
+    assert right.status_code == 201
+
+    retry = client.post(
+        f"/api/v1/iris-enrollments/{repeated.json()['id']}/match",
+        headers=REVIEW_HEADERS,
+    )
+    assert retry.status_code == 200
+    assert retry.json()["comparison_count"] == 0
+    assert retry.json()["ranked_candidates"] == []
+    with session_factory() as db:
+        assert db.query(DuplicateAlert).count() == 0
+
+
+def test_reviewer_endpoints_fail_closed_without_configured_token(api_client, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = api_client
+    monkeypatch.delenv("IRIS_REVIEWER_API_TOKEN", raising=False)
+
+    response = client.get("/api/v1/duplicate-alerts", headers=REVIEW_HEADERS)
+
+    assert response.status_code == 503
+
+
+def test_ranked_results_include_best_candidate_template_per_registration(api_client) -> None:
+    client, _ = api_client
+    query = _enroll(client, 1, "left")
+    first_candidate = _create_registration(client, "TEST02")
+    _enroll(client, first_candidate, "left", synthetic_iris_png(variant=0.4))
+    second_candidate = _create_registration(client, "TEST03")
+    _enroll(client, second_candidate, "left", synthetic_iris_png(variant=1.2))
+    target_registration = _create_registration(client, "TEST04")
+    target = _enroll(client, target_registration, "left")
+
+    ranked = client.get(
+        f"/api/v1/iris-enrollments/{target.json()['id']}/matches",
+        headers=REVIEW_HEADERS,
+    )
+    assert ranked.status_code == 200
+    candidates = ranked.json()["results"]
+    assert len(candidates) == 3
+    assert [candidate["score"] for candidate in candidates] == sorted(
+        candidate["score"] for candidate in candidates
+    )
+    assert all(candidate["eye_side"] == "left" for candidate in candidates)
+    assert "matching_status" not in query.json()
+
+
+def test_repeated_matching_reuses_comparison_and_alert_rows(api_client) -> None:
+    client, session_factory = api_client
+    _enroll(client, 1, "left")
+    candidate_id = _create_registration(client, "TEST02")
+    query = _enroll(client, candidate_id, "left")
+
+    repeated = client.post(
+        f"/api/v1/iris-enrollments/{query.json()['id']}/match",
+        headers=REVIEW_HEADERS,
+    )
+    assert repeated.status_code == 200
+    assert repeated.json()["comparison_count"] == 1
+    assert repeated.json()["potential_match_count"] == 1
+    with session_factory() as db:
+        assert db.query(DuplicateAlert).count() == 1
+
+
+def test_review_authentication_audit_and_no_registration_mutation(api_client) -> None:
+    client, session_factory = api_client
+    _enroll(client, 1, "left")
+    candidate_registration = _create_registration(client, "TEST02")
+    _enroll(client, candidate_registration, "left")
+    alert = client.get("/api/v1/duplicate-alerts", headers=REVIEW_HEADERS).json()[0]
+
+    denied = client.patch(
+        f"/api/v1/duplicate-alerts/{alert['id']}/review",
+        json={"status": "DISMISSED", "note": "Inspected"},
+    )
+    review = client.patch(
+        f"/api/v1/duplicate-alerts/{alert['id']}/review",
+        headers=REVIEW_HEADERS,
+        json={"status": "UNDER_REVIEW", "note": "Requesting independent record comparison."},
+    )
+    assert denied.status_code == 401
+    assert review.status_code == 200
+    assert review.json()["status"] == "UNDER_REVIEW"
+    assert review.json()["reviewed_by"] == "test-reviewer"
+    assert review.json()["review_history"][0]["reviewer_id"] == "test-reviewer"
+
+    add_note = client.patch(
+        f"/api/v1/duplicate-alerts/{alert['id']}/review",
+        headers=REVIEW_HEADERS,
+        json={"status": "UNDER_REVIEW", "note": "Cross-check requested from a second officer."},
+    )
+    assert add_note.status_code == 200
+    assert add_note.json()["review_history"][-1]["previous_status"] == "UNDER_REVIEW"
+    assert add_note.json()["review_history"][-1]["new_status"] == "UNDER_REVIEW"
+
+    second_decision = client.patch(
+        f"/api/v1/duplicate-alerts/{alert['id']}/review",
+        headers=REVIEW_HEADERS,
+        json={"status": "DISMISSED", "note": "Independent review found no basis to retain the alert."},
+    )
+    assert second_decision.status_code == 200
+    assert len(second_decision.json()["review_history"]) == 3
+    with session_factory() as db:
+        registrations = db.query(Registration).order_by(Registration.id).all()
+        assert [registration.status for registration in registrations] == [
+            "PENDING_REVIEW",
+            "PENDING_REVIEW",
+        ]
+
+
+def test_invalid_review_note_and_status_are_rejected(api_client) -> None:
+    client, _ = api_client
+    _enroll(client, 1, "left")
+    candidate_registration = _create_registration(client, "TEST02")
+    _enroll(client, candidate_registration, "left")
+    alert = client.get("/api/v1/duplicate-alerts", headers=REVIEW_HEADERS).json()[0]
+
+    blank_note = client.patch(
+        f"/api/v1/duplicate-alerts/{alert['id']}/review",
+        headers=REVIEW_HEADERS,
+        json={"status": "UNDER_REVIEW", "note": "   "},
+    )
+    invalid_status = client.patch(
+        f"/api/v1/duplicate-alerts/{alert['id']}/review",
+        headers=REVIEW_HEADERS,
+        json={"status": "REJECTED", "note": "Invalid status test."},
+    )
+    assert blank_note.status_code == 422
+    assert invalid_status.status_code == 422
+
+
+def test_database_unique_constraint_blocks_duplicate_candidate_alert(api_client) -> None:
+    client, session_factory = api_client
+    _enroll(client, 1, "left")
+    candidate_registration = _create_registration(client, "TEST02")
+    _enroll(client, candidate_registration, "left")
+    alert = client.get("/api/v1/duplicate-alerts", headers=REVIEW_HEADERS).json()[0]
+
+    with session_factory() as db:
+        duplicate = DuplicateAlert(
+            enrollment_id=alert["enrollment_id"],
+            candidate_registration_id=alert["candidate_registration_id"],
+            candidate_enrollment_id=alert["candidate_enrollment_id"],
+            score=alert["score"],
+            threshold=alert["threshold"],
+            valid_bits=alert["valid_bits"],
+            angular_shift=alert["angular_shift"],
+            eye_side=alert["eye_side"],
+            status="PENDING_REVIEW",
+            algorithm_version=alert["algorithm_version"],
+        )
+        db.add(duplicate)
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+
+
+def test_matching_failure_is_recorded_without_losing_new_enrollment(api_client) -> None:
+    client, session_factory = api_client
+    _enroll(client, 1, "left")
+    corrupt_registration = _create_registration(client, "TEST02")
+    corrupt = _enroll(client, corrupt_registration, "left")
+    with session_factory() as db:
+        candidate = db.get(IrisEnrollment, corrupt.json()["id"])
+        candidate.template_ciphertext = b"invalid-ciphertext"
+        db.commit()
+
+    new_registration = _create_registration(client, "TEST03")
+    response = _enroll(client, new_registration, "left")
+
+    assert response.status_code == 201
+    assert response.json()["status"] == "PROCESSED"
+    assert "matching_status" not in response.json()
+    assert "matching_failure_code" not in response.json()
+    with session_factory() as db:
+        saved = db.get(IrisEnrollment, response.json()["id"])
+        assert saved is not None
+        assert saved.template_ciphertext is not None
+        assert saved.matching_status == "MATCHING_FAILED"
+        assert saved.matching_failure_code == "INVALID_TEMPLATE"
+
+
+def test_incompatible_candidate_dimensions_fail_matching_closed(api_client) -> None:
+    client, session_factory = api_client
+    _enroll(client, 1, "left")
+    candidate_registration = _create_registration(client, "TEST02")
+    _enroll(client, candidate_registration, "left")
+    with session_factory() as db:
+        candidate = db.query(IrisEnrollment).filter_by(registration_id=1).one()
+        candidate.template_width -= 1
+        db.commit()
+
+    query_registration = _create_registration(client, "TEST03")
+    response = _enroll(client, query_registration, "left")
+    with session_factory() as db:
+        query = db.get(IrisEnrollment, response.json()["id"])
+        assert query is not None
+        assert query.matching_status == "MATCHING_FAILED"
+        assert query.matching_failure_code == "INCOMPATIBLE_TEMPLATE"
+        assert db.query(IrisMatchResult).filter_by(query_enrollment_id=query.id).count() == 0
+
+
+def test_zero_threshold_matches_only_exact_processed_template(api_client, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = api_client
+    monkeypatch.setenv("IRIS_MATCH_THRESHOLD", "0")
+    _enroll(client, 1, "left")
+    new_registration = _create_registration(client, "TEST02")
+
+    response = _enroll(client, new_registration, "left")
+    matching_status = client.get(
+        f"/api/v1/iris-enrollments/{response.json()['id']}/matching-status",
+        headers=REVIEW_HEADERS,
+    )
+
+    assert response.status_code == 201
+    assert matching_status.json()["matching_status"] == "MATCHED_REVIEW_REQUIRED"
+    assert matching_status.json()["potential_match_count"] == 1

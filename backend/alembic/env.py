@@ -3,7 +3,7 @@ from sqlalchemy import engine_from_config, pool
 
 from app.config import get_database_url
 from app.database.base import Base
-from app.models import IrisEnrollment, Registration
+from app.models import DuplicateAlert, DuplicateAlertReview, IrisEnrollment, IrisMatchResult, Registration
 
 config = context.config
 config.set_main_option("sqlalchemy.url", get_database_url())

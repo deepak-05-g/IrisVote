@@ -10,6 +10,7 @@ from app.iris_engine.processing import IrisProcessingError, decode_image
 from app.models.iris_enrollment import IrisEnrollment
 from app.schemas.iris_enrollment import IrisEnrollmentResponse
 from app.services.iris_enrollments import EncryptionNotConfigured, enroll_iris_image
+from app.services.iris_matching import run_1n_matching
 
 router = APIRouter(tags=["iris enrollment"])
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -67,6 +68,9 @@ def _enroll(
             dataset_name=dataset_name,
             subject_reference=subject_reference,
         )
+        if enrollment.status == "PROCESSED":
+            run_1n_matching(db, enrollment.id)
+            db.refresh(enrollment)
     except LookupError:
         raise HTTPException(status_code=404, detail="Registration was not found.") from None
     except EncryptionNotConfigured:

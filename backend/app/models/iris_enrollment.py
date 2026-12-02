@@ -17,6 +17,11 @@ class IrisEnrollment(Base):
             "status IN ('PROCESSING', 'PROCESSED', 'FAILED')",
             name="ck_iris_enrollments_status",
         ),
+        CheckConstraint(
+            "matching_status IN ('ENROLLED', 'MATCHING', 'MATCHED_REVIEW_REQUIRED', "
+            "'NO_POTENTIAL_MATCH', 'MATCHING_FAILED')",
+            name="ck_iris_enrollments_matching_status",
+        ),
         Index("ix_iris_enrollments_registration_id", "registration_id"),
         Index("ix_iris_enrollments_status", "status"),
     )
@@ -30,6 +35,10 @@ class IrisEnrollment(Base):
     dataset_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     subject_reference: Mapped[str | None] = mapped_column(String(120), nullable=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False)
+    matching_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="ENROLLED", server_default="ENROLLED"
+    )
+    matching_failure_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
     template_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     mask_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     template_width: Mapped[int | None] = mapped_column(Integer, nullable=True)

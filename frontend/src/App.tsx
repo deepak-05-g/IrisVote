@@ -4,7 +4,7 @@ import "./App.css";
 const modules = [
   { label: "Registration", status: "Available now" },
   { label: "Iris enrollment", status: "Available now" },
-  { label: "Duplicate review", status: "Coming soon" },
+  { label: "Duplicate review", status: "Available now" },
   { label: "Polling verification", status: "Coming soon" },
 ];
 
@@ -18,7 +18,7 @@ function App() {
         </a>
         <div className="nav-links">
           {modules.map((module) => (
-            <a href={module.label === "Registration" ? "/register" : module.label === "Iris enrollment" ? "/iris-enrollment" : `#${module.label.toLowerCase().replaceAll(" ", "-")}`} key={module.label}>
+            <a href={module.label === "Registration" ? "/register" : module.label === "Iris enrollment" ? "/iris-enrollment" : module.label === "Duplicate review" ? "/duplicate-review" : `#${module.label.toLowerCase().replaceAll(" ", "-")}`} key={module.label}>
               {module.label}
             </a>
           ))}
@@ -30,12 +30,12 @@ function App() {
           <p className="eyebrow">Biometric voter integrity platform</p>
           <h1 id="hero-title">A clearer view of voter identity.</h1>
           <p className="hero-description">
-            IrisVote provides synthetic voter registration and research-image iris
-            enrollment for a privacy-conscious academic prototype. Images are
-            preprocessed into protected templates; matching is not implemented here.
+            IrisVote enrolls research iris images and identifies potential
+            duplicate registrations for careful, human-led investigation.
+            A biometric score never confirms fraud or blocks a registration.
           </p>
           <div className="hero-actions">
-            <a href="/iris-enrollment"><Button>Explore iris enrollment</Button></a>
+            <a href="/iris-enrollment"><Button>Explore the workspace</Button></a>
             <a className="text-link" href="#how-it-works">How it works <span aria-hidden="true">→</span></a>
           </div>
         </div>
@@ -60,7 +60,7 @@ function App() {
             <article className="module-card" key={module.label}>
               <span className="module-number">0{index + 1}</span>
               <h3>{module.label}</h3>
-              <p>{module.label === "Iris enrollment" ? "Upload and preprocess consented or licensed research images." : module.status === "Coming soon" ? "This module will be introduced in a later stage." : "Create synthetic application records for the prototype."}</p>
+              <p>{module.label === "Iris enrollment" ? "Upload and preprocess consented or licensed research images." : module.label === "Duplicate review" ? "Review potential matches; decisions never reject or delete an application." : module.status === "Coming soon" ? "This module will be introduced in a later stage." : "Create synthetic application records for the prototype."}</p>
             </article>
           ))}
         </div>
@@ -68,7 +68,7 @@ function App() {
 
       <footer>
         <span>IrisVote</span>
-        <span>Privacy-led prototype · Stage 3 enrollment</span>
+        <span>Privacy-led prototype · Stage 4 matching and review</span>
       </footer>
     </main>
   );
