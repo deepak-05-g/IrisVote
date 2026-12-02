@@ -137,6 +137,9 @@ export default function IrisEnrollment() {
         setError(requestError instanceof Error ? requestError.message : "Iris processing could not be completed.");
       }
     } finally {
+      setFile(null);
+      setPreviewUrl("");
+      if (fileInputRef.current) fileInputRef.current.value = "";
       setIsSubmitting(false);
     }
   }
@@ -184,7 +187,7 @@ export default function IrisEnrollment() {
               </>
             )}
             <label className="full-width">Iris image (PNG or JPEG, max 10 MB)
-              <input ref={fileInputRef} type="file" accept="image/png,image/jpeg" onChange={(event) => chooseFile(event.target.files?.[0])} required />
+              <input ref={fileInputRef} type="file" accept="image/png,image/jpeg" onChange={(event) => chooseFile(event.target.files?.[0])} disabled={isSubmitting} required />
             </label>
             {previewUrl && <div className="iris-preview full-width"><img src={previewUrl} alt="Selected iris image preview" /><span>Preview only · raw file is discarded after processing</span></div>}
             {error && <p className="form-message error" role="alert">{error}</p>}

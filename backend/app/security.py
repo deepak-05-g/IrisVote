@@ -8,6 +8,7 @@ import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
+from app.config import PLACEHOLDER_SECRETS
 from app.models.officer import Officer
 
 password_hasher = PasswordHasher()
@@ -32,7 +33,10 @@ def dummy_password_hash() -> str:
 
 def get_jwt_secret() -> str:
     secret = os.getenv("OFFICER_JWT_SECRET", "")
-    if len(secret.encode("utf-8")) < 32:
+    if (
+        len(secret.encode("utf-8")) < 32
+        or secret.strip().lower() in PLACEHOLDER_SECRETS
+    ):
         raise RuntimeError(
             "OFFICER_JWT_SECRET must contain at least 32 bytes of generated secret material."
         )

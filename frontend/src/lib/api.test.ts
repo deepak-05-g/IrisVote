@@ -5,6 +5,7 @@ import {
   IrisEnrollmentError,
   submitIrisImage,
 } from "./api";
+import { getApiBaseUrl } from "./config";
 
 const registration = {
   synthetic_voter_id: "IV-TEST99",
@@ -18,6 +19,28 @@ afterEach(() => {
 });
 
 describe("frontend API error handling", () => {
+  it("uses a development-only local default and same-origin production requests", () => {
+    expect(getApiBaseUrl(undefined, "http://localhost:8000")).toBe(
+      "http://localhost:8000",
+    );
+    expect(getApiBaseUrl(undefined, undefined)).toBe("");
+    expect(getApiBaseUrl("https://api.example.test/", undefined)).toBe(
+      "https://api.example.test",
+    );
+  });
+
+  it("rejects API URLs containing credentials or invalid schemes", () => {
+    expect(() => getApiBaseUrl("javascript:alert(1)", undefined)).toThrow(
+      "VITE_API_URL must be an HTTP or HTTPS URL",
+    );
+    expect(() => getApiBaseUrl(
+      "https://user:password@api.example.test",
+      undefined,
+    )).toThrow(
+      "VITE_API_URL must be an HTTP or HTTPS URL",
+    );
+  });
+
   it("preserves safe server validation messages and status codes", async () => {
     vi.stubGlobal(
       "fetch",

@@ -45,12 +45,13 @@ uvicorn app.main:app --reload
 ```
 
 The API is available at `http://localhost:8000`.
-The health endpoint is `GET http://localhost:8000/health`.
+Liveness is `GET http://localhost:8000/health/live`; readiness is
+`GET http://localhost:8000/health/ready`. `GET /health` remains a compatibility
+alias for liveness.
 
 Apply database migrations from the `backend` directory:
 
 ```powershell
-$env:DATABASE_URL="postgresql+psycopg://irisvote:change_this_for_local_development@localhost:5433/irisvote"
 python -m alembic upgrade head
 ```
 
@@ -346,12 +347,11 @@ existing access tokens.
 
    Put the generated value in the ignored local `.env`. The backend refuses
    to issue or accept tokens unless the secret contains at least 32 bytes.
-3. Configure the local `DATABASE_URL` and PostgreSQL development settings in
-   `.env`, then start the already-created database container:
-
-   ```powershell
-   docker compose start postgres
-   ```
+3. Configure the local `DATABASE_URL` and PostgreSQL settings in `.env`.
+   Before starting PostgreSQL, verify that the existing container's published
+   port is bound to loopback. IrisVote's existing Stage 8 container is currently
+   stopped and has a wildcard host binding; do not start it. The updated Compose
+   port mapping does not change an existing container.
 4. From `backend`, apply additive migrations:
 
    ```powershell
@@ -417,17 +417,23 @@ grade or production-ready. Never use real voter, election or biometric data.
 ## Database setup
 
 If `.env` does not already exist, copy `.env.example` to `.env` and set local
-development values; do not overwrite an existing file. Start the existing
-PostgreSQL container with:
+development values; do not overwrite an existing file. Set a generated
+alphanumeric `POSTGRES_PASSWORD` in both `POSTGRES_PASSWORD` and `DATABASE_URL`.
+Compose refuses to start PostgreSQL when the password is missing. A local
+alphanumeric password can be generated with
+`python -c "import secrets; print(secrets.token_hex(24))"` and entered only in
+the ignored `.env`.
 
-```powershell
-docker compose start postgres
-```
-
-The database is configured for local development on host port `5433` (the
-PostgreSQL container still listens on its internal port `5432`). Do not place
-production credentials, real voter information, or biometric images in this
-repository. Stop PostgreSQL without removing its container or volume:
+New containers publish PostgreSQL on `127.0.0.1:5433` (the container listens
+on port `5432`) and include a `pg_isready` health check. `docker compose start`
+does not update port bindings on an already-created container. Do not start an
+older container until its port binding has been inspected. The inspected
+`irisvote-postgres-1` has an empty `HostIp` binding, which exposes port `5433`
+on all host interfaces; it remains stopped. Rebinding it requires an explicitly
+planned container replacement while preserving and backing up its named volume.
+That operation was not performed. Do not place credentials, voter information,
+or biometric images in this repository. Stop PostgreSQL without removing its
+container or volume:
 
 ```powershell
 docker compose stop postgres
@@ -488,15 +494,17 @@ npm run lint
 
 The backend and Alembic load the ignored repository-level `.env` through
 `python-dotenv`. Vite reads its ignored `frontend/.env`; only put non-secret
-frontend settings such as `VITE_API_URL` there. Both files are excluded from
-Git. This runbook assumes the PostgreSQL container already exists; `start`
-starts it without replacing the container or its named volume.
+frontend settings such as `VITE_API_URL` there. Copy `frontend/.env.example`
+to `frontend/.env` only when the latter does not already exist. Both local
+files are excluded from Git. This runbook assumes the PostgreSQL container
+already exists. `start` does not replace its container or volume and does not
+apply changed port bindings; inspect the current container before starting it.
 
 | Variable | Purpose |
 | --- | --- |
 | `DATABASE_URL` | SQLAlchemy PostgreSQL connection for the API and Alembic. |
-| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Local PostgreSQL container settings; replace the example password locally. |
-| `VITE_API_URL` | Frontend API origin; defaults to `http://localhost:8000`. |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Local PostgreSQL settings; set the password explicitly in the ignored `.env`. |
+| `VITE_API_URL` | Frontend API origin; local Vite development defaults to `http://localhost:8000`, production builds use same-origin paths when unset. |
 | `IRIS_TEMPLATE_ENCRYPTION_KEY` | Required Fernet key for template encryption/decryption; see Stage 7 key handling and rotation instructions. |
 | `IRIS_MATCH_THRESHOLD` | Provisional normalized-distance threshold from 0 to 0.5; not an accuracy claim. |
 | `OFFICER_JWT_SECRET` | Required random signing key for officer access tokens; never commit it. |
@@ -509,3 +517,121 @@ appropriately licensed or consented research images. It does not provide
 liveness detection, guarantee recognition accuracy, or prevent all operational
 security risks. Keep the existing database volume; do not use volume-removal
 commands for routine startup or shutdown.
+
+## Prototype release hardening (Stage 9)
+
+Stage 9 adds fail-fast configuration checks, explicit production-like CORS
+configuration, API security headers, a total request-body limit, separate
+liveness/readiness checks, safer local PostgreSQL port/password configuration,
+and release-readiness tests. No matching algorithm, threshold, biometric key,
+database schema, or stored record was changed.
+
+### Environment and secrets
+
+Copy `.env.example` only when `.env` does not already exist. The example is
+intentionally incomplete: its password is blank and the JWT/encryption values
+are placeholders. Set the database password before starting PostgreSQL, and
+replace the JWT and encryption placeholders before starting the API. The
+application never generates, prints, rotates, or replaces keys at startup.
+
+Required backend settings:
+
+| Variable | Development | Production-like (`IRISVOTE_ENV=production`) |
+| --- | --- | --- |
+| `DATABASE_URL` | Required PostgreSQL URL with a password. | Required; development placeholder passwords are rejected. |
+| `OFFICER_JWT_SECRET` | Required generated secret of at least 32 bytes. | Same requirement; known example placeholders are rejected. |
+| `IRIS_TEMPLATE_ENCRYPTION_KEY` | Required valid Fernet key; keep the existing key for existing ciphertext. | Same requirement; missing or invalid values stop startup. |
+| `IRISVOTE_ENV` | Required; set to `development`. Use `test` only in isolated tests. | Set explicitly to `production` to enable strict origin and placeholder checks. |
+| `CORS_ALLOWED_ORIGINS` | Defaults to the two local Vite origins; optional explicit comma-separated origins. | Required comma-separated HTTP(S) origins; wildcard origins are rejected. |
+| `IRIS_MATCH_THRESHOLD` | Optional provisional value from `0` to `0.5`. | Same validation; this is not an accuracy claim. |
+| `OFFICER_ACCESS_TOKEN_MINUTES` | Optional integer from `1` to `60`. | Same validation. |
+| `OFFICER_LOGIN_MAX_ATTEMPTS`, `OFFICER_LOGIN_WINDOW_SECONDS` | Optional positive integers. | Same validation. |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Local Compose database settings; password must be explicitly configured. | Do not use the development Compose database as an external or election database. |
+| `VITE_API_URL` | Defaults to `http://localhost:8000` in Vite development mode. | Configure the API origin at build time; without it, the frontend uses same-origin API paths. |
+
+Generate a local database password with a URL-safe alphanumeric value, then put
+the same value in the ignored `.env` file's `POSTGRES_PASSWORD` and
+`DATABASE_URL`. Generate the JWT and Fernet keys using the Stage 6 and Stage 7
+instructions above. Configure the browser-visible API origin in
+`frontend/.env` when same-origin routing is not available. Never prefix a
+secret with `VITE_`: Vite variables with that prefix are compiled into
+browser-visible JavaScript. `.env` files, keys, database dumps, SQLite files,
+common image formats, and encrypted template files are excluded by
+`.gitignore`; verify `git status` before adding files.
+
+`IRISVOTE_ENV=production` is a configuration-hardening mode for review and
+controlled demonstrations, not a production deployment profile. FastAPI debug
+mode is disabled. Configuration failures identify the variable or requirement
+without including its value. Do not enable wildcard CORS. Any network-hosted
+demonstration additionally requires HTTPS termination, restricted network
+access, operator-managed secrets and backups, and a separate security review.
+Security configuration is checked at API startup; omitting `IRISVOTE_ENV`
+fails closed rather than silently selecting development mode.
+
+The enrollment page holds a selected `File` and preview URL in component
+memory only. It clears the selection after every upload attempt, and revokes
+the preview URL when replaced or when the page unmounts. Browser-managed
+buffers are not guaranteed to be erased from memory immediately.
+
+### Local demonstration and health checks
+
+The Compose file starts PostgreSQL only; there are no backend/frontend
+container images or cloud deployment resources. Run FastAPI and Vite using the
+development instructions above. Compose requires an explicit database password
+and binds newly created PostgreSQL containers to loopback only. The official
+PostgreSQL image runs the database process as its non-root `postgres` user.
+
+The previously existing `irisvote-postgres-1` container was stopped before
+Stage 9. Its named volume is `irisvote_postgres_data`. Stage 9 did not start,
+replace, or remove that container, inspect or alter database rows, or remove
+the volume. Its recorded `HostIp` is empty, which binds port `5433` on all host
+interfaces. Do not start it. The updated loopback mapping applies to newly
+created containers; Docker cannot change the old container's published port
+by simply starting it. Rebinding requires a separately approved container
+replacement plan that preserves and backs up the named volume.
+
+Check API liveness and dependency readiness:
+
+```powershell
+Invoke-RestMethod http://localhost:8000/health/live
+Invoke-RestMethod http://localhost:8000/health/ready
+```
+
+`/health/live` reports that the process is responding. `/health/ready` returns
+success only when the configured database answers a lightweight query; it
+returns a generic `503` when the dependency is unavailable. API responses
+include security headers, and request bodies are capped at 12 MiB. Individual
+iris image files remain capped at 10 MiB.
+
+### Release checks
+
+Run backend tests and compilation from `backend`; tests force an isolated
+in-memory SQLite database regardless of inherited `DATABASE_URL` settings:
+
+```powershell
+python -m pytest -q
+python -m compileall -q app tests
+```
+
+Run frontend tests, production build, and lint from `frontend`:
+
+```powershell
+npm test
+npm run build
+npm run lint
+```
+
+Validate Compose configuration after setting the local password:
+
+```powershell
+docker compose config --quiet
+```
+
+No migration is required for Stage 9. Continue using additive migrations only
+when a schema change is justified; do not reset or recreate database volumes.
+
+IrisVote remains an academic prototype. It is not certified for elections, is
+not suitable for actual voter registration or election deployment, does not
+guarantee biometric recognition accuracy, and does not replace official voter
+verification or legal election procedures. Passing software checks is not
+evidence of election readiness.

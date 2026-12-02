@@ -8,6 +8,16 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
+os.environ["IRISVOTE_ENV"] = "test"
+os.environ["IRIS_TEMPLATE_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
+os.environ["OFFICER_JWT_SECRET"] = (
+    "test-only-officer-jwt-secret-not-for-production-123456"
+)
+os.environ["OFFICER_ACCESS_TOKEN_MINUTES"] = "15"
+os.environ["OFFICER_LOGIN_MAX_ATTEMPTS"] = "5"
+os.environ["OFFICER_LOGIN_WINDOW_SECONDS"] = "300"
+os.environ["IRIS_MATCH_THRESHOLD"] = "0.30"
+os.environ.pop("CORS_ALLOWED_ORIGINS", None)
 
 from app.auth import login_rate_limiter
 from app.database.base import Base
