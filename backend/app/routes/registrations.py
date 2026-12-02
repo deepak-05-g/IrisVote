@@ -4,9 +4,14 @@ from sqlalchemy.orm import Session
 
 from app.database.session import get_db
 from app.models.registration import Registration
-from app.schemas.registration import RegistrationCreate, RegistrationResponse
+from app.schemas.registration import RegistrationCreate, RegistrationResponse, RegistrationSummary
 
 router = APIRouter(prefix="/api/v1/registrations", tags=["registrations"])
+
+
+@router.get("", response_model=list[RegistrationSummary])
+def list_registrations(db: Session = Depends(get_db)) -> list[Registration]:
+    return db.query(Registration).order_by(Registration.id.desc()).all()
 
 
 @router.post("", response_model=RegistrationResponse, status_code=status.HTTP_201_CREATED)

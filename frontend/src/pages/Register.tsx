@@ -71,7 +71,7 @@ export default function Register() {
       <div className="registration-heading">
         <p className="eyebrow">Synthetic prototype registration</p>
         <h1>Register a voter identity for review.</h1>
-        <p>Use fictional data only. This stage collects no iris images and does not connect identity to ballot choices.</p>
+        <p>Use fictional data only. Iris images are uploaded separately for research or consented testing and are not linked to ballot choices.</p>
       </div>
       <form className="registration-form" onSubmit={submit} noValidate>
         <label>Full name<input value={form.full_name} onChange={(event) => updateField("full_name", event.target.value)} placeholder="Asha Prototype" required /></label>

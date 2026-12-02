@@ -46,3 +46,11 @@ class RegistrationResponse(BaseModel):
     contact_number: str | None
     status: str
     created_at: datetime
+
+
+class RegistrationSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    synthetic_voter_id: str
+    full_name: str

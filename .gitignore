@@ -16,6 +16,12 @@ backend/.pytest_cache/
 
 # Local data and temporary files
 postgres_data/
+/research_datasets/
+/datasets/
+/backend/datasets/
+/data/iris/
+/iris_uploads/
+*.iris-template
 *.log
 .DS_Store
 *.tmp

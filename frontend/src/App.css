@@ -49,4 +49,22 @@ footer { border-top: 1px solid #dfe4db; color: #89918a; display: flex; font-fami
 .form-message.success { background: #dceec7; color: #365b2f; }
 .form-actions { align-items: center; display: flex; gap: 18px; }
 .form-actions small { color: #89918a; font-size: 11px; }
+.iris-upload-panel, .iris-history, .dataset-guidance { border-top: 1px solid #dfe4db; margin-top: 36px; padding-top: 30px; }
+.iris-upload-panel h2, .iris-history h2, .dataset-guidance h2 { font-size: 28px; margin-bottom: 22px; max-width: 620px; }
+.iris-enrollment-form { background: #e9eee6; display: grid; gap: 20px; grid-template-columns: 1fr 1fr; padding: 28px; }
+.iris-enrollment-form label { color: #526059; display: flex; flex-direction: column; font-size: 12px; font-weight: 700; gap: 8px; }
+.iris-enrollment-form input, .iris-enrollment-form select { background: #f8faf5; border: 1px solid #d6ded2; border-radius: 2px; color: #17231e; font: inherit; padding: 12px; }
+.iris-enrollment-form input:focus, .iris-enrollment-form select:focus { border-color: #71803c; box-shadow: 0 0 0 2px #d7ec63; outline: none; }
+.iris-preview { align-items: flex-start; display: flex; flex-direction: column; gap: 8px; }
+.iris-preview img { max-height: 260px; max-width: 100%; object-fit: contain; }
+.iris-preview span, .iris-history p, .dataset-guidance p { color: #69756e; font-size: 13px; line-height: 1.65; }
+.iris-history ul { list-style: none; margin: 0; padding: 0; }
+.iris-history li { align-items: center; border-bottom: 1px solid #dfe4db; display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; padding: 16px 0; }
+.iris-history li div { display: flex; flex-direction: column; gap: 5px; }
+.iris-history li div span, .iris-history li small { color: #69756e; font-size: 12px; }
+.enrollment-status { font-family: "DM Mono", monospace; font-size: 11px; }
+.enrollment-status.processed { color: #365b2f; }
+.enrollment-status.failed { color: #8d3227; }
+.dataset-guidance a { text-decoration: underline; }
 @media (max-width: 650px) { .registration-shell { padding: 28px 24px 60px; } .registration-heading { margin: 60px 0 32px; } .registration-form { grid-template-columns: 1fr; padding: 22px; } .full-width, .form-message, .form-actions { grid-column: auto; } .form-actions { align-items: flex-start; flex-direction: column; } }
+@media (max-width: 650px) { .iris-enrollment-form { grid-template-columns: 1fr; padding: 22px; } .iris-enrollment-form .full-width { grid-column: auto; } }
