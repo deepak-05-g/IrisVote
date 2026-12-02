@@ -38,12 +38,25 @@ export type IrisEnrollment = {
   created_at: string;
 };
 
-export type ReviewStatus =
-  | "PENDING_REVIEW"
-  | "UNDER_REVIEW"
-  | "CONFIRMED_POTENTIAL_DUPLICATE"
-  | "DISMISSED"
-  | "ESCALATED";
+export const REVIEW_STATUS_OPTIONS = [
+  { value: "PENDING_REVIEW", label: "Pending review" },
+  { value: "UNDER_REVIEW", label: "Under review" },
+  { value: "CONFIRMED_POTENTIAL_DUPLICATE", label: "Confirm potential duplicate for follow-up" },
+  { value: "DISMISSED", label: "Dismiss alert" },
+  { value: "ESCALATED", label: "Escalate alert" },
+] as const;
+
+export type ReviewStatus = (typeof REVIEW_STATUS_OPTIONS)[number]["value"];
+
+export const REVIEW_STATUS_TRANSITIONS: Record<ReviewStatus, readonly ReviewStatus[]> = {
+  PENDING_REVIEW: ["UNDER_REVIEW", "DISMISSED", "ESCALATED"],
+  UNDER_REVIEW: ["CONFIRMED_POTENTIAL_DUPLICATE", "DISMISSED", "ESCALATED"],
+  ESCALATED: ["UNDER_REVIEW", "CONFIRMED_POTENTIAL_DUPLICATE", "DISMISSED"],
+  CONFIRMED_POTENTIAL_DUPLICATE: [],
+  DISMISSED: [],
+};
+
+export type AlertSort = "newest" | "lowest_distance";
 
 export type MatchingStatus =
   | "ENROLLED"
@@ -57,6 +70,27 @@ export type RegistrationRecord = {
   synthetic_voter_id: string;
   full_name: string;
   status: string;
+  created_at: string;
+};
+
+export type IrisEnrollmentRecord = {
+  id: number;
+  eye_side: "left" | "right";
+  processing_status: string;
+  matching_status: MatchingStatus;
+  algorithm_version: string;
+  created_at: string;
+};
+
+export type OfficerDashboardSummary = {
+  total_registrations: number;
+  total_iris_enrollments: number;
+  total_duplicate_alerts: number;
+  pending_review_alerts: number;
+  under_review_alerts: number;
+  dismissed_alerts: number;
+  escalated_alerts: number;
+  confirmed_potential_duplicate_alerts: number;
 };
 
 export type DuplicateAlert = {
@@ -80,10 +114,13 @@ export type DuplicateAlert = {
 };
 
 export type DuplicateAlertDetail = DuplicateAlert & {
+  query_enrollment: IrisEnrollmentRecord;
+  candidate_enrollment: IrisEnrollmentRecord;
   review_history: Array<{
     id: number;
     previous_status: string;
     new_status: ReviewStatus;
+    decision: ReviewStatus;
     note: string;
     reviewer_id: string;
     created_at: string;
@@ -134,8 +171,24 @@ async function reviewerRequest<T>(
   return parseApiResponse<T>(response);
 }
 
-export async function listDuplicateAlerts(token: string): Promise<DuplicateAlert[]> {
-  return reviewerRequest<DuplicateAlert[]>("/api/v1/duplicate-alerts", token);
+export async function listDuplicateAlerts(
+  token: string,
+  status?: ReviewStatus,
+  sortBy: AlertSort = "newest",
+  limit = 100,
+  offset = 0,
+): Promise<DuplicateAlert[]> {
+  const query = new URLSearchParams({
+    sort_by: sortBy,
+    limit: String(limit),
+    offset: String(offset),
+  });
+  if (status) query.set("status", status);
+  return reviewerRequest<DuplicateAlert[]>(`/api/v1/duplicate-alerts?${query}`, token);
+}
+
+export async function getOfficerDashboardSummary(token: string): Promise<OfficerDashboardSummary> {
+  return reviewerRequest<OfficerDashboardSummary>("/api/v1/officer-dashboard/summary", token);
 }
 
 export async function getDuplicateAlert(token: string, alertId: number): Promise<DuplicateAlertDetail> {
@@ -147,6 +200,7 @@ export async function updateDuplicateAlert(
   alertId: number,
   status: ReviewStatus,
   note: string,
+  expectedStatus: ReviewStatus,
 ): Promise<DuplicateAlertDetail> {
   return reviewerRequest<DuplicateAlertDetail>(
     `/api/v1/duplicate-alerts/${alertId}/review`,
@@ -154,7 +208,7 @@ export async function updateDuplicateAlert(
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status, note }),
+      body: JSON.stringify({ status, note, expected_status: expectedStatus }),
     },
   );
 }

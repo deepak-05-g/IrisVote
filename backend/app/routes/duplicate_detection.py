@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -12,12 +12,14 @@ from app.models.iris_enrollment import IrisEnrollment
 from app.models.iris_match import DuplicateAlert, DuplicateAlertReview, IrisMatchResult
 from app.models.registration import Registration
 from app.schemas.duplicate_detection import (
+    AlertSort,
     DuplicateAlertDetail,
     DuplicateAlertResponse,
     DuplicateAlertReviewEvent,
     DuplicateAlertReviewRequest,
     MatchRunResponse,
     MatchingStatusResponse,
+    OfficerDashboardSummary,
     RankedCandidateResponse,
     RankedCandidatesResponse,
     ReviewStatus,
@@ -30,6 +32,14 @@ from app.services.iris_matching import (
 
 router = APIRouter(tags=["duplicate detection"])
 Reviewer = Annotated[str, Depends(require_reviewer)]
+
+ALLOWED_REVIEW_TRANSITIONS = {
+    "PENDING_REVIEW": {"UNDER_REVIEW", "DISMISSED", "ESCALATED"},
+    "UNDER_REVIEW": {"CONFIRMED_POTENTIAL_DUPLICATE", "DISMISSED", "ESCALATED"},
+    "ESCALATED": {"UNDER_REVIEW", "CONFIRMED_POTENTIAL_DUPLICATE", "DISMISSED"},
+    "CONFIRMED_POTENTIAL_DUPLICATE": set(),
+    "DISMISSED": set(),
+}
 
 
 def _matching_response(db: Session, enrollment_id: int) -> dict:
@@ -74,16 +84,58 @@ def _registration_record(registration: Registration) -> dict:
         "synthetic_voter_id": registration.synthetic_voter_id,
         "full_name": registration.full_name,
         "status": registration.status,
+        "created_at": registration.created_at,
     }
 
 
-def _alert_response(db: Session, alert: DuplicateAlert) -> dict:
-    query_enrollment = db.get(IrisEnrollment, alert.enrollment_id)
-    query_registration = (
-        db.get(Registration, query_enrollment.registration_id) if query_enrollment else None
+def _enrollment_record(enrollment: IrisEnrollment) -> dict:
+    return {
+        "id": enrollment.id,
+        "eye_side": enrollment.eye_side,
+        "processing_status": enrollment.status,
+        "matching_status": enrollment.matching_status,
+        "algorithm_version": enrollment.algorithm_version,
+        "created_at": enrollment.created_at,
+    }
+
+
+def _alert_response(
+    db: Session,
+    alert: DuplicateAlert,
+    registrations: dict[int, Registration] | None = None,
+    enrollments: dict[int, IrisEnrollment] | None = None,
+) -> dict:
+    query_enrollment = (
+        enrollments.get(alert.enrollment_id)
+        if enrollments is not None
+        else db.get(IrisEnrollment, alert.enrollment_id)
     )
-    candidate_registration = db.get(Registration, alert.candidate_registration_id)
-    if query_enrollment is None or query_registration is None or candidate_registration is None:
+    candidate_enrollment = (
+        enrollments.get(alert.candidate_enrollment_id)
+        if enrollments is not None
+        else db.get(IrisEnrollment, alert.candidate_enrollment_id)
+    )
+    query_registration = (
+        (
+            registrations.get(query_enrollment.registration_id)
+            if registrations is not None
+            else db.get(Registration, query_enrollment.registration_id)
+        )
+        if query_enrollment
+        else None
+    )
+    candidate_registration = (
+        registrations.get(alert.candidate_registration_id)
+        if registrations is not None
+        else db.get(Registration, alert.candidate_registration_id)
+    )
+    if (
+        query_enrollment is None
+        or candidate_enrollment is None
+        or query_registration is None
+        or candidate_registration is None
+        or candidate_enrollment.registration_id != alert.candidate_registration_id
+    ):
         raise HTTPException(status_code=404, detail="Duplicate alert records are incomplete.")
     return {
         "id": alert.id,
@@ -92,6 +144,8 @@ def _alert_response(db: Session, alert: DuplicateAlert) -> dict:
         "candidate_enrollment_id": alert.candidate_enrollment_id,
         "query_registration": _registration_record(query_registration),
         "candidate_registration": _registration_record(candidate_registration),
+        "query_enrollment": _enrollment_record(query_enrollment),
+        "candidate_enrollment": _enrollment_record(candidate_enrollment),
         "score": alert.score,
         "threshold": alert.threshold,
         "valid_bits": alert.valid_bits,
@@ -103,6 +157,37 @@ def _alert_response(db: Session, alert: DuplicateAlert) -> dict:
         "reviewed_by": alert.reviewed_by,
         "reviewed_at": alert.reviewed_at,
         "created_at": alert.created_at,
+    }
+
+
+@router.get(
+    "/api/v1/officer-dashboard/summary",
+    response_model=OfficerDashboardSummary,
+)
+def get_officer_dashboard_summary(
+    _reviewer: Reviewer,
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    total_registrations = db.scalar(select(func.count(Registration.id))) or 0
+    total_iris_enrollments = db.scalar(select(func.count(IrisEnrollment.id))) or 0
+    status_counts = dict(
+        db.execute(
+            select(DuplicateAlert.status, func.count(DuplicateAlert.id)).group_by(
+                DuplicateAlert.status
+            )
+        ).all()
+    )
+    return {
+        "total_registrations": total_registrations,
+        "total_iris_enrollments": total_iris_enrollments,
+        "total_duplicate_alerts": sum(status_counts.values()),
+        "pending_review_alerts": status_counts.get("PENDING_REVIEW", 0),
+        "under_review_alerts": status_counts.get("UNDER_REVIEW", 0),
+        "dismissed_alerts": status_counts.get("DISMISSED", 0),
+        "escalated_alerts": status_counts.get("ESCALATED", 0),
+        "confirmed_potential_duplicate_alerts": status_counts.get(
+            "CONFIRMED_POTENTIAL_DUPLICATE", 0
+        ),
     }
 
 
@@ -162,15 +247,49 @@ def get_ranked_candidates(
 def list_duplicate_alerts(
     _reviewer: Reviewer,
     alert_status: Annotated[ReviewStatus | None, Query(alias="status")] = None,
+    sort_by: AlertSort = "newest",
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
     db: Session = Depends(get_db),
 ) -> list[dict]:
-    query = select(DuplicateAlert).order_by(DuplicateAlert.created_at.desc(), DuplicateAlert.id.desc())
+    query = select(DuplicateAlert)
     if alert_status:
         query = query.where(DuplicateAlert.status == alert_status)
+    if sort_by == "lowest_distance":
+        query = query.order_by(
+            DuplicateAlert.score.asc(),
+            DuplicateAlert.created_at.desc(),
+            DuplicateAlert.id.desc(),
+        )
+    else:
+        query = query.order_by(DuplicateAlert.created_at.desc(), DuplicateAlert.id.desc())
     alerts = db.scalars(query.offset(offset).limit(limit)).all()
-    return [_alert_response(db, alert) for alert in alerts]
+    if not alerts:
+        return []
+
+    enrollment_ids = {
+        enrollment_id
+        for alert in alerts
+        for enrollment_id in (alert.enrollment_id, alert.candidate_enrollment_id)
+    }
+    enrollments = {
+        enrollment.id: enrollment
+        for enrollment in db.scalars(
+            select(IrisEnrollment).where(IrisEnrollment.id.in_(enrollment_ids))
+        ).all()
+    }
+    registration_ids = {alert.candidate_registration_id for alert in alerts}
+    registration_ids.update(enrollment.registration_id for enrollment in enrollments.values())
+    registrations = {
+        registration.id: registration
+        for registration in db.scalars(
+            select(Registration).where(Registration.id.in_(registration_ids))
+        ).all()
+    }
+    return [
+        _alert_response(db, alert, registrations=registrations, enrollments=enrollments)
+        for alert in alerts
+    ]
 
 
 @router.get(
@@ -196,6 +315,7 @@ def get_duplicate_alert(
             "id": event.id,
             "previous_status": event.previous_status,
             "new_status": event.new_status,
+            "decision": event.new_status,
             "note": event.note,
             "reviewer_id": event.reviewer_id,
             "created_at": event.created_at,
@@ -215,10 +335,27 @@ def review_duplicate_alert(
     reviewer_id: Reviewer,
     db: Session = Depends(get_db),
 ) -> dict:
-    alert = db.get(DuplicateAlert, alert_id)
+    alert = db.scalar(
+        select(DuplicateAlert)
+        .where(DuplicateAlert.id == alert_id)
+        .with_for_update()
+    )
     if alert is None:
         raise HTTPException(status_code=404, detail="Duplicate alert was not found.")
     previous_status = alert.status
+    if payload.expected_status is not None and payload.expected_status != previous_status:
+        raise HTTPException(
+            status_code=409,
+            detail="Alert status changed since it was loaded. Reload before updating.",
+        )
+    if (
+        payload.status != previous_status
+        and payload.status not in ALLOWED_REVIEW_TRANSITIONS[previous_status]
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Alert cannot move from {previous_status} to {payload.status}.",
+        )
     alert.status = payload.status
     alert.review_note = payload.note
     alert.reviewed_by = reviewer_id

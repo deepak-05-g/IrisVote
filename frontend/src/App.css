@@ -86,6 +86,41 @@ footer { border-top: 1px solid #dfe4db; color: #89918a; display: flex; font-fami
 .review-matcher { align-items: flex-end; display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
 .review-matcher label { flex: 1; min-width: 160px; }
 .review-matcher input { padding: 10px; }
+.dashboard-summary { border-top: 1px solid #dfe4db; margin-top: 34px; padding-top: 28px; }
+.dashboard-section-heading { align-items: center; display: flex; justify-content: space-between; }
+.dashboard-section-heading h2 { font-size: 30px; margin: 0 0 20px; }
+.dashboard-section-heading .eyebrow { margin-bottom: 10px; }
+.dashboard-summary-grid { display: grid; gap: 12px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.dashboard-summary-card { background: #e9eee6; display: flex; flex-direction: column; gap: 15px; min-height: 100px; padding: 17px; }
+.dashboard-summary-card span { color: #69756e; font-size: 11px; line-height: 1.4; }
+.dashboard-summary-card strong { font-family: "DM Mono", monospace; font-size: 27px; }
+.dashboard-empty { background: #f8faf5; color: #69756e; line-height: 1.6; margin: 14px 0; padding: 16px; }
+.dashboard-result-count { color: #69756e; font-size: 11px; }
+.dashboard-filters { display: grid; gap: 12px; grid-template-columns: 1fr; margin: 14px 0; }
+.dashboard-filters label, .dashboard-review-form label { color: #526059; display: flex; flex-direction: column; font-size: 12px; font-weight: 700; gap: 8px; }
+.dashboard-filters select, .dashboard-review-form select, .dashboard-review-form textarea { background: #f8faf5; border: 1px solid #d6ded2; color: #17231e; font: inherit; padding: 11px; }
+.dashboard-filters select:focus, .dashboard-review-form select:focus, .dashboard-review-form textarea:focus { border-color: #71803c; box-shadow: 0 0 0 2px #d7ec63; outline: none; }
+.review-alert.selected { background: #f8faf5; box-shadow: inset 3px 0 #71803c; padding-left: 12px; }
+.review-list button:focus-visible { outline: 3px solid #71803c; outline-offset: 3px; }
+.dashboard-comparison { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dashboard-record, .dashboard-match-metadata { background: #f8faf5; margin-top: 14px; padding: 16px; }
+.dashboard-record h3, .dashboard-match-metadata h3, .dashboard-review-form h3 { font-size: 15px; margin: 0 0 12px; }
+.dashboard-record dl, .dashboard-match-metadata dl { display: grid; gap: 10px; margin: 0; }
+.dashboard-record dl div, .dashboard-match-metadata dl div { display: grid; gap: 8px; grid-template-columns: minmax(110px, .75fr) minmax(0, 1.25fr); }
+.dashboard-record dt, .dashboard-match-metadata dt { color: #69756e; font-size: 11px; }
+.dashboard-record dd, .dashboard-match-metadata dd { font-size: 11px; margin: 0; overflow-wrap: anywhere; }
+.dashboard-match-metadata > p { color: #69756e; font-size: 11px; line-height: 1.6; margin-bottom: 0; }
+.dashboard-review-form { border-top: 1px solid #d6ded2; margin-top: 20px; padding-top: 18px; }
+.dashboard-review-form label { margin: 13px 0; }
+.dashboard-review-form textarea { min-height: 90px; resize: vertical; }
+.dashboard-review-form small { color: #69756e; display: block; font-size: 11px; margin-top: 10px; }
+.review-history ol { padding-left: 20px; }
+.review-history ol li { border-bottom: 1px solid #d6ded2; margin: 0; padding: 10px 0; }
+.review-history ol li strong, .review-history ol li span { display: block; }
+.review-history ol li span { font-size: 11px; }
+.review-history ol li p { margin: 6px 0 0; overflow-wrap: anywhere; }
 @media (max-width: 650px) { .registration-shell { padding: 28px 24px 60px; } .registration-heading { margin: 60px 0 32px; } .registration-form { grid-template-columns: 1fr; padding: 22px; } .full-width, .form-message, .form-actions { grid-column: auto; } .form-actions { align-items: flex-start; flex-direction: column; } }
 @media (max-width: 650px) { .iris-enrollment-form { grid-template-columns: 1fr; padding: 22px; } .iris-enrollment-form .full-width { grid-column: auto; } }
 @media (max-width: 760px) { .review-layout { grid-template-columns: 1fr; padding: 18px; } }
+@media (max-width: 760px) { .dashboard-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dashboard-comparison { grid-template-columns: 1fr; } }
+@media (max-width: 420px) { .dashboard-summary-grid { grid-template-columns: 1fr; } .dashboard-record dl div, .dashboard-match-metadata dl div { grid-template-columns: 1fr; gap: 3px; } }

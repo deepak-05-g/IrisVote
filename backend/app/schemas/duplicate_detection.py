@@ -11,6 +11,19 @@ ReviewStatus = Literal[
     "ESCALATED",
 ]
 
+AlertSort = Literal["newest", "lowest_distance"]
+
+
+class OfficerDashboardSummary(BaseModel):
+    total_registrations: int
+    total_iris_enrollments: int
+    total_duplicate_alerts: int
+    pending_review_alerts: int
+    under_review_alerts: int
+    dismissed_alerts: int
+    escalated_alerts: int
+    confirmed_potential_duplicate_alerts: int
+
 
 class MatchingStatusResponse(BaseModel):
     enrollment_id: int
@@ -47,6 +60,16 @@ class PublicRegistrationRecord(BaseModel):
     synthetic_voter_id: str
     full_name: str
     status: str
+    created_at: datetime
+
+
+class IrisEnrollmentRecord(BaseModel):
+    id: int
+    eye_side: Literal["left", "right"]
+    processing_status: str
+    matching_status: str
+    algorithm_version: str
+    created_at: datetime
 
 
 class DuplicateAlertResponse(BaseModel):
@@ -75,23 +98,27 @@ class DuplicateAlertReviewEvent(BaseModel):
     id: int
     previous_status: str
     new_status: ReviewStatus
+    decision: ReviewStatus
     note: str
     reviewer_id: str
     created_at: datetime
 
 
 class DuplicateAlertDetail(DuplicateAlertResponse):
+    query_enrollment: IrisEnrollmentRecord
+    candidate_enrollment: IrisEnrollmentRecord
     review_history: list[DuplicateAlertReviewEvent]
 
 
 class DuplicateAlertReviewRequest(BaseModel):
     status: ReviewStatus
-    note: str = Field(min_length=1, max_length=2000)
+    expected_status: ReviewStatus | None = None
+    note: str = Field(min_length=10, max_length=2000)
 
     @field_validator("note")
     @classmethod
     def strip_note(cls, value: str) -> str:
         normalized = value.strip()
-        if not normalized:
-            raise ValueError("Review note must not be blank")
+        if len(normalized) < 10:
+            raise ValueError("Review note must contain at least 10 non-whitespace characters")
         return normalized

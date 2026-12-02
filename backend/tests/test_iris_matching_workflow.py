@@ -145,12 +145,20 @@ def test_review_authentication_audit_and_no_registration_mutation(api_client) ->
 
     denied = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
-        json={"status": "DISMISSED", "note": "Inspected"},
+        json={
+            "status": "DISMISSED",
+            "expected_status": "PENDING_REVIEW",
+            "note": "Inspected registration records",
+        },
     )
     review = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
         headers=REVIEW_HEADERS,
-        json={"status": "UNDER_REVIEW", "note": "Requesting independent record comparison."},
+        json={
+            "status": "UNDER_REVIEW",
+            "expected_status": "PENDING_REVIEW",
+            "note": "Requesting independent record comparison.",
+        },
     )
     assert denied.status_code == 401
     assert review.status_code == 200
@@ -161,7 +169,11 @@ def test_review_authentication_audit_and_no_registration_mutation(api_client) ->
     add_note = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
         headers=REVIEW_HEADERS,
-        json={"status": "UNDER_REVIEW", "note": "Cross-check requested from a second officer."},
+        json={
+            "status": "UNDER_REVIEW",
+            "expected_status": "UNDER_REVIEW",
+            "note": "Cross-check requested from a second officer.",
+        },
     )
     assert add_note.status_code == 200
     assert add_note.json()["review_history"][-1]["previous_status"] == "UNDER_REVIEW"
@@ -170,7 +182,11 @@ def test_review_authentication_audit_and_no_registration_mutation(api_client) ->
     second_decision = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
         headers=REVIEW_HEADERS,
-        json={"status": "DISMISSED", "note": "Independent review found no basis to retain the alert."},
+        json={
+            "status": "DISMISSED",
+            "expected_status": "UNDER_REVIEW",
+            "note": "Independent review found no basis to retain the alert.",
+        },
     )
     assert second_decision.status_code == 200
     assert len(second_decision.json()["review_history"]) == 3
@@ -192,12 +208,20 @@ def test_invalid_review_note_and_status_are_rejected(api_client) -> None:
     blank_note = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
         headers=REVIEW_HEADERS,
-        json={"status": "UNDER_REVIEW", "note": "   "},
+        json={
+            "status": "UNDER_REVIEW",
+            "expected_status": "PENDING_REVIEW",
+            "note": "   ",
+        },
     )
     invalid_status = client.patch(
         f"/api/v1/duplicate-alerts/{alert['id']}/review",
         headers=REVIEW_HEADERS,
-        json={"status": "REJECTED", "note": "Invalid status test."},
+        json={
+            "status": "REJECTED",
+            "expected_status": "PENDING_REVIEW",
+            "note": "Invalid status test.",
+        },
     )
     assert blank_note.status_code == 422
     assert invalid_status.status_code == 422

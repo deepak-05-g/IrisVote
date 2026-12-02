@@ -194,10 +194,52 @@ is a small unit-level measurement, not a production-scale estimate. No
 recognition accuracy or error-rate claims are made.
 
 The application still has no full user authentication, distinct reviewer
-accounts, or production authorization system. Only the Stage 4 review/matching
-endpoints use the configured shared bearer token. Enrollment and registration
-flows remain prototype endpoints. Do not expose the app publicly or use real
-voter data; it is not security-certified for sensitive biometric deployment.
+accounts, or production authorization system. Stage 4 matching and Stage 5
+dashboard/review endpoints use the configured shared bearer token. Enrollment
+and registration flows remain prototype endpoints. Do not expose the app
+publicly or use real voter data; it is not security-certified for sensitive
+biometric deployment.
+
+## Officer investigation dashboard (Stage 5)
+
+The `/duplicate-review` page now provides database-backed overview cards,
+status-filtered alert listing, distance-based sorting, a side-by-side synthetic
+registration comparison, enrollment/matching metadata and the review audit
+history. Its counts come from `registrations`, `iris_enrollments` and
+`duplicate_alerts`; an empty database produces zero counts and an empty state.
+The “lowest distance first” sort uses the actual normalized Hamming distance;
+lower means more similar for this unvalidated algorithm and is not a confidence
+score.
+
+The dashboard uses the same development-only shared bearer token described
+above. It is not officer authentication or role-based authorization; production
+deployment requires a proper identity provider, officer/admin roles, secure
+session management and operational security review. Do not treat this prototype
+as secure for real election operations.
+
+Dashboard API endpoints (all require the configured reviewer bearer token):
+
+- `GET /api/v1/officer-dashboard/summary` — persisted registration, enrollment
+  and per-status alert counts.
+- `GET /api/v1/duplicate-alerts?status=PENDING_REVIEW&sort_by=newest` — persisted
+  alerts, optional status filter and `newest` or `lowest_distance` sorting.
+- `GET /api/v1/duplicate-alerts/{id}` — alert, two registration summaries,
+  enrollment timestamps/statuses and review history.
+- `PATCH /api/v1/duplicate-alerts/{id}/review` — review decision, note and
+  optional `expected_status` concurrency check (sent by the dashboard).
+
+Review notes must contain at least 10 non-whitespace characters. Status
+transitions are validated; the dashboard requires confirmation before changing
+an alert's status, and stale updates return HTTP 409. Each accepted action
+updates the alert and appends its reviewer, previous/new status, note and
+timestamp in one transaction; the new status is the recorded review decision.
+Dismissal retains the alert and its history.
+Registration details are limited to synthetic ID, name, status and creation
+time; date of birth, address, contact data, iris templates and image files are
+not included in dashboard responses.
+
+Stage 5 reuses the Stage 4 `duplicate_alerts` and `duplicate_alert_reviews`
+schema. No additional database migration is required.
 
 ## Database setup
 
@@ -216,5 +258,6 @@ repository.
 ## Run the application
 
 Run the frontend and backend in separate terminals. The frontend provides
-synthetic registration, Stage 3 iris enrollment and Stage 4 duplicate review.
+synthetic registration, Stage 3 iris enrollment and the Stage 5 officer
+investigation dashboard.
 Polling verification remains a future stage.
