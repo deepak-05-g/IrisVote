@@ -49,7 +49,7 @@ def overview(request: Request, officer: DashboardOfficer, db: Session = Depends(
         "counts": counts, "processing": processing, "matching": matching, "failures": reasons,
         "comparisons": db.scalar(select(func.count(IrisMatchResult.id))),
         "trend": [{"date": date, "count": totals.get(date, 0)} for date in dates],
-        "recent": recent, "alerts": alerts,
+        "recent": [dict(row) for row in recent], "alerts": [dict(row) for row in alerts],
         "algorithm": ALGORITHM_VERSION, "format": TEMPLATE_FORMAT_VERSION,
         "threshold": get_matching_threshold(), "gallery_limit": MAX_MATCH_CANDIDATES,
         "database": db.get_bind().dialect.name, "disposable": getattr(request.app.state, "disposable", False),

@@ -9,7 +9,7 @@ import { chromium } from "playwright-core";
 
 // Use a fresh checkout if supplied. Pipe credentials in memory only.
 test("Windows launcher, six real scenarios, role gates and responsive screens", { timeout: 480000 }, async () => {
-  const launcher = spawn("cmd.exe", ["/d", "/c", "Start-Demo.bat"], {
+  const launcher = spawn("cmd.exe", ["/d", "/c", ".\\Start-Demo.bat"], {
     cwd: process.env.IRISVOTE_DEMO_ROOT || fileURLToPath(new URL("../../", import.meta.url)),
     windowsHide: true, stdio: ["pipe", "pipe", "inherit"],
     env: { ...process.env, IRIS_DEMO_NO_BROWSER: "1", IRIS_DEMO_TEST_STDIN: "1" },
@@ -132,7 +132,7 @@ test("Windows launcher, six real scenarios, role gates and responsive screens", 
     assert.deepEqual(failures, []);
   } finally {
     await browser?.close();
-    launcher.stdin.end("stop\n");
+    if (launcher.exitCode === null) launcher.stdin.end("stop\n");
     await stopped;
   }
 });
