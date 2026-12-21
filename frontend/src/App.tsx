@@ -134,5 +134,5 @@ export default function App() {
   if (!session) return <main className="login"><Brand/><section><p className="eyebrow"><Activity size={16}/> Local workspace</p>
     <h1>Officer access</h1><p>Use your assigned account. For the disposable demo, enter the temporary login shown in the launcher.</p>
     <OfficerAccess>{() => null}</OfficerAccess></section></main>;
-  return <div className="workspace"><Sidebar key={path} path={path}/><Content key={path} path={path}/></div>;
+  return <div className="workspace"><Sidebar key={"nav"+path} path={path}/><Content key={path} path={path}/></div>;
 }
