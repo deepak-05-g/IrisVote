@@ -63,4 +63,3 @@ export function useSessionView<T>(view: Map<string, unknown>, key: string, initi
     setValue(next);
   }] as const;
 }
-

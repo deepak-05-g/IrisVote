@@ -1,12 +1,11 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 
-import LocalLink from "../components/LocalLink";
 import { OfficerAccess } from "../components/OfficerAccess";
 import type { OfficerWorkspaceSession } from "../components/OfficerAccess";
 import { Button } from "../components/ui/button";
 import BiometricDataDeletion from "../components/BiometricDataDeletion";
-import OfficerManagement from "../components/OfficerManagement";
+
 import PageControls from "../components/PageControls";
 import { useRead, useRequestScope, useSessionView } from "../lib/workflow";
 import {
@@ -75,13 +74,13 @@ function summaryCards(summary: OfficerDashboardSummary) {
 }
 
 function DashboardWorkspace({ access_token: accessToken, officer, onUnauthorized, view }: OfficerWorkspaceSession) {
-  const [{ statusFilter, sortBy, cursors }, setQueue] = useSessionView(view, "queue", {
-    statusFilter: "ALL" as StatusFilter, sortBy: "newest" as AlertSort, cursors: [] as number[],
+  const [{ statusFilter, sortBy, cursors, search, eye, currentOnly }, setQueue] = useSessionView(view, "queue", {
+    search: "", eye: "", currentOnly: true, statusFilter: "ALL" as StatusFilter, sortBy: "newest" as AlertSort, cursors: [] as number[],
   });
   const filter = statusFilter === "ALL" ? undefined : statusFilter;
   const before = cursors.at(-1);
-  const queue = useRead(JSON.stringify([statusFilter, sortBy, before]), (signal) =>
-    listDuplicateAlerts(accessToken, filter, sortBy, { before, limit: ALERT_PAGE_SIZE + 1, signal }), onUnauthorized);
+  const queue = useRead(JSON.stringify([statusFilter, sortBy, before, search, eye, currentOnly]), (signal) =>
+    listDuplicateAlerts(accessToken, filter, sortBy, { before, search, eye, currentOnly, limit: ALERT_PAGE_SIZE + 1, signal }), onUnauthorized);
   const overview = useRead("overview", (signal) => getOfficerDashboardSummary(accessToken, signal), onUnauthorized);
   const summary = overview.data ?? null;
   const alerts = queue.data?.slice(0, ALERT_PAGE_SIZE) ?? [];
@@ -114,14 +113,14 @@ function DashboardWorkspace({ access_token: accessToken, officer, onUnauthorized
     queue.reload();
   }
 
-  function changeQueue(next: { statusFilter: StatusFilter; sortBy: AlertSort; cursors: number[] }) {
+  function changeQueue(next: { search?: string; eye?: string; currentOnly?: boolean; statusFilter: StatusFilter; sortBy: AlertSort; cursors: number[] }) {
     requests.cancel("detail");
     setIsDetailLoading(false);
     setSelected(null);
     setHistoryCursors([]);
     setNote("");
     setError("");
-    setQueue(next);
+    setQueue({ search, eye, currentOnly, ...next });
   }
 
   async function openAlert(alertId: number) {
@@ -295,6 +294,15 @@ function DashboardWorkspace({ access_token: accessToken, officer, onUnauthorized
                 </div>
               </div>
               <div className="dashboard-filters">
+                <label>Search alerts
+                  <input value={search} maxLength={10} placeholder="Voter ID or reference" disabled={isLoading}
+                    onChange={e => changeQueue({ statusFilter, sortBy, cursors: [], search: e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, "") })} />
+                </label>
+                <label>Eye side
+                  <select value={eye} disabled={isLoading} onChange={e => changeQueue({ statusFilter, sortBy, cursors: [], eye: e.target.value })}>
+                    <option value="">Either eye</option><option value="left">Left</option><option value="right">Right</option>
+                  </select>
+                </label>
                 <label htmlFor="alert-status-filter">Filter by status
                   <select
                     id="alert-status-filter"
@@ -320,6 +328,9 @@ function DashboardWorkspace({ access_token: accessToken, officer, onUnauthorized
                   </select>
                 </label>
               </div>
+              <label className="inline"><input type="checkbox" disabled={isLoading} checked={!currentOnly}
+                onChange={e => changeQueue({ statusFilter, sortBy, cursors: [], currentOnly: !e.target.checked })} />
+                Include superseded evidence</label>
               {queue.pending ? <p role="status">Loading alerts…</p> : queue.error ? (
                 <p className="form-message error" role="alert">{queue.error.message} <Button type="button" onClick={() => { if (queue.error?.status === 409) changeQueue({ statusFilter, sortBy, cursors: [] }); else queue.reload(); }}>Reload alerts</Button></p>
               ) : alerts.length === 0 ? (
@@ -342,7 +353,7 @@ function DashboardWorkspace({ access_token: accessToken, officer, onUnauthorized
                           onClick={() => void openAlert(alert.id)}
                         >
                           <strong>{alert.superseded_at ? "Superseded comparison" : "Potential duplicate — requires officer investigation"}</strong>
-                          <span>Alert #{alert.id} · Registration #{alert.query_registration.id} ↔ #{alert.candidate_registration_id}</span>
+                          <span>Alert #{alert.id} · Enrollment #{alert.enrollment_id} · Registration #{alert.query_registration.id} ↔ #{alert.candidate_registration_id}</span>
                           <span>
                             {alert.query_registration.synthetic_voter_id} ↔ {alert.candidate_registration.synthetic_voter_id}
                           </span>
@@ -405,14 +416,15 @@ function DashboardWorkspace({ access_token: accessToken, officer, onUnauthorized
                   <div className="dashboard-match-metadata">
                     <h3>Recorded comparison</h3>
                     <dl>
-                      <div><dt>Normalized Hamming distance</dt><dd>{selected.score.toFixed(4)} ({(selected.score * 100).toFixed(2)}%)</dd></div>
-                      <div><dt>Threshold used</dt><dd>{selected.threshold.toFixed(4)} ({(selected.threshold * 100).toFixed(2)}%)</dd></div>
+                      <div><dt>Normalized Hamming distance</dt><dd>{selected.score.toFixed(4)}</dd></div>
+                      <div><dt>Threshold used</dt><dd>{selected.threshold.toFixed(4)}</dd></div>
                       <div><dt>Valid bits</dt><dd>{selected.valid_bits.toLocaleString()}</dd></div>
+                      <div><dt>Match recorded</dt><dd>{formatDate(selected.created_at)}</dd></div>
                       <div><dt>Angular shift</dt><dd>{selected.angular_shift}</dd></div>
                       <div><dt>Matching algorithm/version</dt><dd>{selected.algorithm_version}</dd></div>
                       <div><dt>Template format version</dt><dd>{selected.template_format_version}</dd></div>
                     </dl>
-                    <p>Lower distance means more similar for this algorithm; it is not a confidence score or proof of identity.</p>
+                    <p>Lower distance indicates greater similarity. Only an officer can decide whether to investigate further.</p>
                   </div>
 
                   {selected.superseded_at ? (
@@ -486,12 +498,7 @@ function DashboardWorkspace({ access_token: accessToken, officer, onUnauthorized
       )}
       {officer.role === "ADMIN" && (
         <>
-          <OfficerManagement
-            token={accessToken}
-            currentOfficer={officer}
-            view={view}
-            onUnauthorized={onUnauthorized}
-          />
+
           <BiometricDataDeletion
             token={accessToken}
             view={view}
@@ -521,10 +528,9 @@ function DashboardWorkspace({ access_token: accessToken, officer, onUnauthorized
 export default function DuplicateReview() {
   return (
     <main className="registration-shell officer-dashboard">
-      <LocalLink className="back-link" href="/">← Back to IrisVote</LocalLink>
       <header className="registration-heading">
-        <p className="eyebrow">Stage 6 · Secure officer workspace</p>
-        <h1>Officer investigation dashboard.</h1>
+        <p className="eyebrow">Human review</p>
+        <h1>Duplicate investigation</h1>
         <p>
           Review persisted potential duplicate alerts and their source records.
           A biometric similarity signal is not proof of identity or fraud and

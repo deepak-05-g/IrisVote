@@ -1,17 +1,13 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 
+import { generateId } from "../lib/navigation";
 import LocalLink from "../components/LocalLink";
 import { OfficerAccess } from "../components/OfficerAccess";
 import type { OfficerWorkspaceSession } from "../components/OfficerAccess";
 import { Button } from "../components/ui/button";
 import { createRegistration, IrisEnrollmentError } from "../lib/api";
 import { useRequestScope } from "../lib/workflow";
-
-export function generateId() {
-  const bytes = window.crypto.getRandomValues(new Uint8Array(3));
-  return "IV-" + Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("").toUpperCase();
-}
 
 function RegistrationForm({ access_token, onUnauthorized, view }: OfficerWorkspaceSession) {
   const [voterId, setVoterId] = useState(generateId);
@@ -66,7 +62,6 @@ function RegistrationForm({ access_token, onUnauthorized, view }: OfficerWorkspa
 export default function Register() {
   return (
     <main className="registration-shell">
-      <LocalLink className="back-link" href="/">← Back to IrisVote</LocalLink>
       <div className="registration-heading">
         <p className="eyebrow">Registration intake</p>
         <h1>New synthetic registration</h1>

@@ -319,7 +319,6 @@ function EnrollmentWorkspace({ access_token, officer, onUnauthorized, view }: Of
 export default function IrisEnrollment() {
   return (
     <main className="registration-shell">
-      <LocalLink className="back-link" href="/">← Back to IrisVote</LocalLink>
       <header className="registration-heading">
         <p className="eyebrow">Registration intake</p>
         <h1>Iris enrollment</h1>

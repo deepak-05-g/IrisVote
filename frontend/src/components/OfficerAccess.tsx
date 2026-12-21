@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { OfficerSession, useOfficerSession } from "../lib/session";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
 import { Button } from "./ui/button";
@@ -10,24 +11,6 @@ export type OfficerWorkspaceSession = OfficerLoginResponse & {
   onUnauthorized: () => void;
   view: Map<string, unknown>;
 };
-
-type SessionContext = {
-  session: OfficerLoginResponse | null;
-  message: string;
-  signIn: (username: string, password: string, signal: AbortSignal) => Promise<void>;
-  signOut: () => Promise<void>;
-  expire: (token: string) => void;
-  view: Map<string, unknown>;
-  signingOut: boolean;
-};
-
-const OfficerSession = createContext<SessionContext | null>(null);
-
-function useOfficerSession() {
-  const context = useContext(OfficerSession);
-  if (!context) throw new Error("Officer session provider is missing.");
-  return context;
-}
 
 export function OfficerSessionProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<OfficerLoginResponse | null>(null);
@@ -116,6 +99,7 @@ function OfficerSignIn({ signIn }: Pick<SessionContext, "signIn">) {
   return (
     <form className="officer-login-form" onSubmit={submit}>
       <p className="eyebrow">Officer sign in</p>
+      <h2>Access your workspace</h2>
       <label>Username or email
         <input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} maxLength={120} required />
       </label>
@@ -133,7 +117,7 @@ export function OfficerAccess({ intake = false, children }: {
   intake?: boolean;
   children: (session: OfficerWorkspaceSession) => ReactNode;
 }) {
-  const { session, signIn, signOut, expire, message, view, signingOut } = useOfficerSession();
+  const { session, signIn, expire, message, view, signingOut } = useOfficerSession();
   const accessToken = session?.access_token;
   const onUnauthorized = useCallback(() => {
     if (accessToken) expire(accessToken);
@@ -149,10 +133,7 @@ export function OfficerAccess({ intake = false, children }: {
   const canEnter = !intake || session.officer.role === "ADMIN" || session.officer.role === "REVIEWER";
   return (
     <>
-      <div className="officer-session">
-        <p>Signed in as <strong>{session.officer.full_name}</strong> · {session.officer.role}</p>
-        <Button type="button" onClick={() => void signOut()}>Sign out</Button>
-      </div>
+
       {canEnter ? (
         <div key={accessToken}>{children({ ...session, onUnauthorized, view })}</div>
       ) : (
