@@ -20,6 +20,7 @@ from app.routes.duplicate_detection import router as duplicate_detection_router
 from app.routes.authentication import router as authentication_router
 from app.routes.biometric_data import router as biometric_data_router
 from app.routes.officers import router as officers_router
+from app.routes.synthetic import router as synthetic_router
 from app.routes.workspace import router as workspace_router
 from app.routes.registrations import router as registrations_router
 
@@ -143,6 +144,7 @@ async def database_error_handler(
     )
 
 
+app.include_router(synthetic_router)
 app.include_router(workspace_router)
 app.include_router(registrations_router)
 app.include_router(iris_enrollments_router)

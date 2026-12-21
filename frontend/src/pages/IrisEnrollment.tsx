@@ -8,18 +8,45 @@ import PageControls from "../components/PageControls";
 import { useRead, useRequestScope, useSessionView } from "../lib/workflow";
 import { Button } from "../components/ui/button";
 import {
-  getResearchImportSettings,
+  getResearchImportSettings, getSample, type Sample, type Trace,
+  getIrisMatchingStatus,
   IrisEnrollmentError,
   listIrisEnrollments,
   listRegistrations,
   submitIrisImage,
   type IrisEnrollment as IrisEnrollmentRecord,
 } from "../lib/api";
-import { createSyntheticIris } from "../lib/syntheticIris";
+import { fixtureFile, failureReason } from "../lib/syntheticIris";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const PAGE_SIZE = 20;
 const ACCEPTED_TYPES = ["image/png", "image/jpeg"];
+
+export function MatchingOutcome({ token, id, expire, view }: { token: string; id: number; view: Map<string, unknown>; expire: () => void }) {
+  const query = useRead(String(id), (signal) => getIrisMatchingStatus(token, id, signal), expire);
+  const result = query.data;
+  const flagged = result?.matching_status === "MATCHED_REVIEW_REQUIRED";
+  const completed = flagged || result?.matching_status === "NO_POTENTIAL_MATCH";
+  const retry = !query.pending && !completed && result?.matching_status !== "MATCHING_FAILED";
+  let title = "Checking for duplicates…";
+  if (query.error) title = "Could not load the result. Check the status before trying another upload.";
+  else if (flagged) title = "Possible duplicate · Review required";
+  else if (completed) title = result?.comparison_count ? "No potential match" : "No earlier samples to compare for this eye";
+  else if (result?.matching_status === "MATCHING_FAILED") title = "Matching failed. Open the dashboard to check this enrollment.";
+  else if (result) title = "Matching is still pending.";
+  return (
+    <div className={`full-width outcome ${flagged ? "flagged" : ""}`} aria-live="polite">
+      <strong>{title}</strong>
+      {completed && result && <p>Samples compared · {result.comparison_count} &nbsp; / &nbsp; Possible duplicate records · {result.potential_match_count}</p>}
+      {flagged && <p>Look for enrollment #{id} in the newest alerts. Both registrations remain unchanged.</p>}
+      <div className="demo-links">
+        {retry && <Button type="button" onClick={query.reload}>Refresh status</Button>}
+        <LocalLink href="/duplicate-review" onClick={() => view.set("queue", { search: String(id), statusFilter: "ALL", sortBy: "newest", cursors: [], eye: "", currentOnly: true })}>Investigate alerts →</LocalLink>
+        <LocalLink href="/register">New registration</LocalLink>
+      </div>
+    </div>
+  );
+}
 
 function EnrollmentWorkspace({ access_token, officer, onUnauthorized, view }: OfficerWorkspaceSession) {
   const [picker, setPicker] = useSessionView(view, "registration-picker", { search: "", cursors: [] as number[], registrationId: "" });
@@ -27,6 +54,7 @@ function EnrollmentWorkspace({ access_token, officer, onUnauthorized, view }: Of
   const [eyeSide, setEyeSide] = useState<"left" | "right">("left");
   const [source, setSource] = useState<"manual" | "research_dataset">("manual");
   const [subjectReference, setSubjectReference] = useState("");
+  const [trace, setTrace] = useState<Trace>();
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState("");
   const [result, setResult] = useState<IrisEnrollmentRecord | null>(null);
@@ -68,7 +96,8 @@ function EnrollmentWorkspace({ access_token, officer, onUnauthorized, view }: Of
     setPreviewUrl("");
   }
 
-  function chooseFile(selected: File | undefined) {
+  function chooseFile(selected: File | undefined, fixture?: Trace) {
+    setTrace(fixture);
     setError("");
     setResult(null);
     clearFile();
@@ -102,15 +131,16 @@ function EnrollmentWorkspace({ access_token, officer, onUnauthorized, view }: Of
     image.src = objectUrl;
   }
 
-  async function generateImage() {
+  async function generateImage(sample: Sample) {
     const request = requests.start("generate", true);
     if (!request) return;
     setIsGenerating(true);
     if (fileInputRef.current) fileInputRef.current.value = "";
     try {
-      const generated = await createSyntheticIris();
-      if (mounted.current && !request.signal.aborted) chooseFile(generated);
-    } catch {
+      const fixture = await getSample(access_token, sample, request.signal);
+      if (mounted.current && !request.signal.aborted) chooseFile(fixtureFile(fixture), fixture);
+    } catch (cause) {
+      if (cause instanceof IrisEnrollmentError && cause.status === 401) return onUnauthorized();
       if (mounted.current) setError("Could not generate a synthetic iris image.");
     } finally {
       if (requests.finish("generate", request)) setIsGenerating(false);
@@ -138,6 +168,7 @@ function EnrollmentWorkspace({ access_token, officer, onUnauthorized, view }: Of
       );
       if (request.signal.aborted) return;
       setResult(enrollment);
+      if (trace) view.set("trace", { trace, enrollment });
       setHistoryPage({ registrationId: selectedRegistrationId, cursors: [] });
       history.reload();
     } catch (requestError) {
@@ -188,7 +219,7 @@ function EnrollmentWorkspace({ access_token, officer, onUnauthorized, view }: Of
         {registrationQuery.pending ? <p role="status">Loading registrations…</p> : registrationQuery.error ? (
           <p role="alert">{registrationQuery.error.message} <Button type="button" onClick={registrationQuery.reload}>Reload registrations</Button></p>
         ) : registrations.length === 0 ? (
-          <p role="status">{picker.search ? "No synthetic registrations match this search." : "No synthetic registrations on this page."}</p>
+          <p role="status">{picker.search ? "No synthetic registrations match this search." : <>No registrations on this page. <LocalLink className="start-record" href="/register">Create a registration</LocalLink></>}</p>
         ) : registrations.length > 0 && (
           <form className="iris-enrollment-form" onSubmit={submit}>
             <label>Application
@@ -201,19 +232,20 @@ function EnrollmentWorkspace({ access_token, officer, onUnauthorized, view }: Of
               </select>
             </label>
             <label>Eye side
-              <select value={eyeSide} disabled={busy} onChange={(event) => setEyeSide(event.target.value as "left" | "right")}>
+              <select value={eyeSide} disabled={busy} onChange={(event) => { setEyeSide(event.target.value as "left" | "right"); setResult(null); }}>
                 <option value="left">Left eye</option>
                 <option value="right">Right eye</option>
               </select>
             </label>
             <label>Image source
               <select value={source} disabled={busy} onChange={(event) => {
+                setResult(null);
                 setSource(event.target.value as "manual" | "research_dataset");
                 clearFile();
                 setSubjectReference("");
                 if (fileInputRef.current) fileInputRef.current.value = "";
               }}>
-                <option value="manual">Generated test image</option>
+                <option value="manual">Synthetic image</option>
                 {datasetName && <option value="research_dataset">Approved research dataset</option>}
               </select>
             </label>
@@ -227,14 +259,22 @@ function EnrollmentWorkspace({ access_token, officer, onUnauthorized, view }: Of
               <input ref={fileInputRef} type="file" accept="image/png,image/jpeg" onChange={(event) => chooseFile(event.target.files?.[0])} disabled={busy} />
             </label>
             {source === "manual" && (
-              <div className="full-width"><Button type="button" onClick={() => void generateImage()} disabled={busy}>
-                {isGenerating ? "Generating…" : "Use generated demo image"}
-              </Button></div>
+              <div className="full-width">
+                <div className="demo-links">
+                  <Button type="button" onClick={() => void generateImage("A")} disabled={busy}>Use generated demo image A</Button>
+                  <Button type="button" onClick={() => void generateImage("B")} disabled={busy}>Use sample B</Button>
+                  <Button type="button" onClick={() => void generateImage("poor")} disabled={busy}>Low contrast</Button>
+                </div>
+                <p className="sample-hint">A and B use different textures. Low contrast demonstrates a failed quality check.</p>
+              </div>
             )}
             {previewUrl && <div className="iris-preview full-width"><img src={previewUrl} alt="Selected iris image preview" /><span>Preview only · raw file is discarded after processing</span></div>}
             {result && <p className={`form-message ${result.status === "PROCESSED" ? "success" : "error"}`} role="status">
               Enrollment {result.id}: {result.status === "PROCESSED" ? "image processing completed." : "image processing failed."}
             </p>}
+            {result?.status === "FAILED" && <p className="full-width">{failureReason(result.failure_code)}</p>}
+            {result?.status === "PROCESSED" && trace && <LocalLink className="full-width" href="/pipeline">Explore processing stages →</LocalLink>}
+            {result?.status === "PROCESSED" && <MatchingOutcome key={result.id} token={access_token} id={result.id} expire={onUnauthorized} view={view} />}
             <div className="form-actions">
               <Button type="submit" disabled={busy || !file || (source === "research_dataset" && (!datasetName || !/^R-[A-F0-9]{16}$/.test(subjectReference)))}>
                 {isSubmitting ? "Processing…" : "Process image"}
@@ -254,6 +294,7 @@ function EnrollmentWorkspace({ access_token, officer, onUnauthorized, view }: Of
             {visibleRecords.map((record) => (
               <li key={record.id}>
                 <div><strong>Enrollment {record.id}</strong><span>{record.eye_side} eye · {record.source === "research_dataset" ? "approved research dataset" : "test image"}</span></div>
+                {record.failure_code && <small>{failureReason(record.failure_code)}</small>}
                 <span className={`enrollment-status ${record.status.toLowerCase()}`}>{record.status}</span>
                 {record.quality && <small>Valid normalized region: {(record.quality.valid_iris_fraction * 100).toFixed(1)}% · sharpness {record.quality.sharpness}</small>}
               </li>
@@ -280,9 +321,9 @@ export default function IrisEnrollment() {
     <main className="registration-shell">
       <LocalLink className="back-link" href="/">← Back to IrisVote</LocalLink>
       <header className="registration-heading">
-        <p className="eyebrow">Synthetic prototype iris enrollment</p>
-        <h1>Process an iris test image.</h1>
-        <p>Generate a test image in the browser or choose a synthetic PNG or JPEG. The app discards the original after processing.</p>
+        <p className="eyebrow">Registration intake</p>
+        <h1>Iris enrollment</h1>
+        <p>Generate a synthetic sample or choose a synthetic PNG or JPEG. The app discards the original after processing.</p>
       </header>
       <OfficerAccess intake>{(session) => <EnrollmentWorkspace {...session} />}</OfficerAccess>
     </main>

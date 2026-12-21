@@ -187,7 +187,7 @@ def _erode_feature_support(valid: np.ndarray) -> np.ndarray:
     ).astype(bool)
 
 
-def process_decoded_iris_image(gray: np.ndarray) -> ProcessedIris:
+def process_decoded_iris_image(gray: np.ndarray, *, trace=None) -> ProcessedIris:
     if not isinstance(gray, np.ndarray) or gray.dtype != np.uint8 or gray.ndim != 2:
         raise IrisProcessingError("INVALID_IMAGE", "Expected an 8-bit grayscale image.")
     _validate_dimensions(gray.shape[1], gray.shape[0])
@@ -218,6 +218,9 @@ def process_decoded_iris_image(gray: np.ndarray) -> ProcessedIris:
         raise IrisProcessingError(
             "FEATURE_EXTRACTION_FAILED", "Gabor feature extraction failed for this image."
         ) from None
+    if trace is not None:
+        # Only the closed synthetic generator supplies an observer. No packed data.
+        trace(gray, pupil, iris, normalized, np.hypot(even, odd), feature_support)
     codes = np.stack((even >= 0, odd >= 0))
     masks = np.broadcast_to(feature_support, codes.shape).copy()
     if int(masks.sum()) < 2048:

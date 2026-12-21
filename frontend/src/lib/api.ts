@@ -510,3 +510,42 @@ export async function createRegistration(
     body: JSON.stringify(payload),
   });
 }
+
+export type Sample = "A" | "B" | "poor";
+export type Trace = { sample: Sample; frames: string[] };
+export function getSample(token: string, sample: Sample, signal?: AbortSignal) {
+  return authenticatedRequest<Trace>(`/api/v1/synthetic-samples/${sample}`, token, { signal });
+}
+
+export type Overview = {
+  counts: OfficerDashboardSummary & { resolved: number };
+  processing: Record<string, number>;
+  matching: Record<string, number>;
+  failures: Record<string, number>;
+  comparisons: number;
+  trend: { date: string; count: number }[];
+  recent: (RegistrationSummary & { created_at: string })[];
+  alerts: Pick<DuplicateAlert, "id" | "enrollment_id" | "status" | "created_at" | "eye_side" | "score" | "candidate_registration_id">[];
+  algorithm: string;
+  format: number;
+  threshold: number;
+  gallery_limit: number;
+  database: string;
+  disposable: boolean;
+};
+export function getOverview(token: string, signal: AbortSignal) {
+  return authenticatedRequest<Overview>("/api/v1/workspace/overview", token, { signal });
+}
+
+export type ReviewEvent = {
+  id: number; alert_id: number; reviewer: string | null; created_at: string;
+  previous_status: ReviewStatus; new_status: ReviewStatus; note: string;
+};
+export function getReviews(token: string, options: PageOptions) {
+  return authenticatedList<ReviewEvent>(`/api/v1/workspace/reviews?${pageQuery(options)}`, token, options.signal);
+}
+
+export async function readiness(signal: AbortSignal) {
+  const response = await apiFetch(`${API_BASE_URL}/health/ready`, { signal, cache: "no-store" });
+  return (await parseApiResponse<{ status: string }>(response)).status === "ready";
+}
