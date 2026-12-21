@@ -41,7 +41,7 @@ export function MatchingOutcome({ token, id, expire, view }: { token: string; id
       {flagged && <p>Look for enrollment #{id} in the newest alerts. Both registrations remain unchanged.</p>}
       <div className="demo-links">
         {retry && <Button type="button" onClick={query.reload}>Refresh status</Button>}
-        <LocalLink href="/duplicate-review" onClick={() => view.set("queue", { search: String(id), statusFilter: "ALL", sortBy: "newest", cursors: [], eye: "", currentOnly: true })}>Investigate alerts →</LocalLink>
+        <LocalLink href="/duplicate-review" onClick={() => view.set("queue", { search: "E-" + id, statusFilter: "ALL", sortBy: "newest", cursors: [], eye: "", currentOnly: true })}>Investigate alerts →</LocalLink>
         <LocalLink href="/register">New registration</LocalLink>
       </div>
     </div>
@@ -309,7 +309,7 @@ function EnrollmentWorkspace({ access_token, officer, onUnauthorized, view }: Of
       {officer.role === "ADMIN" && <section className="dataset-guidance" aria-labelledby="dataset-title">
         <p className="eyebrow">Research dataset testing</p>
         <h2 id="dataset-title">Use an appropriately licensed dataset.</h2>
-        <p>Notre Dame’s <a href="https://cvrl.nd.edu/projects/data/" target="_blank" rel="noreferrer">ND Variable Iris Image Quality Release 2 (ND VII-Q R2)</a> page describes 4,466 near-infrared images from 203 eyes and provides a dataset license agreement. Access is controlled: review the agreement and obtain the required institutional authorization directly from CVRL before acquiring or using the images. This project does not download, redistribute, or include the dataset.</p>
+        <p>Import only authorized captures under your research protocol. Keep private images outside this repository.</p>
         <p>An administrator can import individual images after the dataset is approved and explicitly configured. Use project-assigned pseudonyms and keep the dataset outside the Git repository.</p>
       </section>}
     </>
@@ -322,7 +322,7 @@ export default function IrisEnrollment() {
       <header className="registration-heading">
         <p className="eyebrow">Registration intake</p>
         <h1>Iris enrollment</h1>
-        <p>Generate a synthetic sample or choose a synthetic PNG or JPEG. The app discards the original after processing.</p>
+        <p>Generate a sample or choose a synthetic PNG or JPEG. The app discards the original after processing.</p>
       </header>
       <OfficerAccess intake>{(session) => <EnrollmentWorkspace {...session} />}</OfficerAccess>
     </main>

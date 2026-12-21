@@ -1,5 +1,9 @@
 """Private synthetic walkthrough only. Everything created here is disposable."""
+import hashlib
 import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 import secrets
 import socket
@@ -7,13 +11,9 @@ import tempfile
 import threading
 import time
 import webbrowser
-import sys
 
 import uvicorn
 from cryptography.fernet import Fernet
-import hashlib
-import shutil
-import subprocess
 
 from app.web import mount_ui
 

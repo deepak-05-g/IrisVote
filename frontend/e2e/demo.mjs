@@ -42,7 +42,7 @@ test("Windows launcher, six real scenarios, role gates and responsive screens", 
     const link = name => page.getByRole("link", { name, exact: true });
     const nav = name => page.getByRole("navigation", { name: "Workspace" }).getByRole("link", { name, exact: true }).click();
     async function capture(name) {
-      await page.evaluate(() => document.fonts.ready);
+      await page.evaluate(() => { window.scrollTo(0, 0); return document.fonts.ready; });
       if (shots) await page.screenshot({ path: join(shots, name+".png"), fullPage: true });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Overflow on " + name);
     }

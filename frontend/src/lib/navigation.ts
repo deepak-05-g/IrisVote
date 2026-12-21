@@ -9,5 +9,5 @@ export function showRecord(view: Session["view"], id: string) {
   view.set("registration-picker", { search: id, registrationId: "", cursors: [] });
 }
 export function showAlert(view: Session["view"], id: number) {
-  view.set("queue", { statusFilter: "ALL", sortBy: "newest", cursors: [], search: String(id), eye: "", currentOnly: false });
+  view.set("queue", { statusFilter: "ALL", sortBy: "newest", cursors: [], search: "A-" + id, eye: "", currentOnly: false });
 }

@@ -8,8 +8,9 @@ import type { OfficerWorkspaceSession as Session } from "../components/OfficerAc
 import { getOverview, getReviews, listRegistrations, readiness, type Overview } from "../lib/api";
 import { useRead, useSessionView } from "../lib/workflow";
 
+import { formatDate as when } from "../lib/dates";
+
 const human = (value: string) => value.replaceAll("_", " ").toLowerCase().replace(/^./, c => c.toUpperCase());
-const when = (value: string) => new Date(/Z|[+-]\d\d:\d\d$/.test(value) ? value : value + "Z").toLocaleString();
 function Trend({ trend }: Pick<Overview, "trend">) {
   const peak = Math.max(...trend.map(row => row.count));
   return <section className="panel"><h2>Registration trend</h2><p>Last 14 days · UTC</p>

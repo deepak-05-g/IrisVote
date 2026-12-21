@@ -13,7 +13,8 @@ body { overflow-wrap: anywhere; }
 p, small, dt { color: var(--muted); }
 small { font-size: 12px; }
 h1,h2,h3 { line-height: 1.25; letter-spacing: -.028em; }
-h1 { font-size: clamp(25px, 3vw, 33px); outline: none; }
+h1 { font-size: clamp(25px, 3vw, 33px); }
+h1[tabindex="-1"]:focus { outline: none; }
 h2 { font-size: 18px; }
 h3 { font-size: 15px; }
 h1 + p, h2 + p, h3 + p, p + p { margin-top: 7px; }
@@ -34,11 +35,11 @@ button, a { transition: color .15s, background .15s, border-color .15s; }
 }
 .iv-button:hover:not(:disabled) { background: #045c55; text-decoration: none; }
 .iv-button.secondary, nav.form-actions button, .iv-button[aria-pressed=false],
-.form-actions button + button, .review-matcher button + button, .demo-links button + button {
+.form-actions button + button:not([aria-pressed=true]), .review-matcher button + button, .demo-links button + button {
   background: white; color: var(--navy); border-color: #c7d4df;
 }
 .iv-button.secondary:hover:not(:disabled), nav.form-actions button:hover:not(:disabled),
-.iv-button[aria-pressed=false]:hover:not(:disabled), .form-actions button + button:hover:not(:disabled),
+.iv-button[aria-pressed=false]:hover:not(:disabled), .form-actions button + button:not([aria-pressed=true]):hover:not(:disabled),
 .review-matcher button + button:hover:not(:disabled), .demo-links button + button:hover:not(:disabled) { background: #e3f4f3; }
 button.iv-button:disabled, nav.form-actions button:disabled { background: #ecf1f5; color: #576879; border-color: #e0e8ee; cursor: not-allowed; }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 23px; letter-spacing: -.045em; font-weight: 800; color: var(--navy); }
@@ -140,6 +141,7 @@ dd { font-weight: 800; }
 .dashboard-record dl div { display: block; }
 .dashboard-comparison { gap: 10px; }
 .dashboard-record, .dashboard-match-metadata { padding: 12px; }
+.dashboard-review-form small { display: block; }
 .dashboard-record dt { font-size: 12px; }
 .dashboard-record dd { font-size: 13px; }
 .dashboard-match-metadata dd { max-width: 55%; }
@@ -177,7 +179,7 @@ dd { font-weight: 800; }
   .landing header { padding: 16px 0; }
   .intro-steps { gap: 26px; padding: 25px 4%; }
   .officer-session strong { display: none; }
-  .dashboard-summary-grid, .guide li { grid-template-columns: 1fr 1fr; }
+  .dashboard-summary-grid { grid-template-columns: 1fr 1fr; }
   .guide li { grid-template-columns: auto 1fr; gap: 10px; }
   .guide li > .iv-button { grid-column: 2; }
   .stats, .dashboard-filters { gap: 8px; }

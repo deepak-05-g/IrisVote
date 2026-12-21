@@ -1,3 +1,4 @@
+import { formatDate } from "../lib/dates";
 import { useState } from "react";
 import type { FormEvent } from "react";
 
@@ -28,9 +29,6 @@ function messageFrom(error: unknown): string {
   return error instanceof IrisEnrollmentError ? error.message : "Officer management request failed.";
 }
 
-function formatDate(value: string): string {
-  return new Date(value).toLocaleString();
-}
 
 function describeEvent(event: OfficerAuditEvent): string {
   if (event.action === "ROLE_CHANGED") {

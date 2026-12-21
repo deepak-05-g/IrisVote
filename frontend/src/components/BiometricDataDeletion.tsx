@@ -1,3 +1,4 @@
+import { formatDate } from "../lib/dates";
 import { useState } from "react";
 import type { FormEvent } from "react";
 
@@ -24,9 +25,6 @@ function messageFrom(error: unknown): string {
   return error instanceof IrisEnrollmentError ? error.message : "Biometric data request failed.";
 }
 
-function formatDate(value: string): string {
-  return new Date(value).toLocaleString();
-}
 
 export default function BiometricDataDeletion({ token, onUnauthorized, onDeleted, view }: Props) {
   const [enrollmentId, setEnrollmentId] = useState("");

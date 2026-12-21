@@ -28,7 +28,6 @@ function RegistrationForm({ access_token, onUnauthorized, view }: OfficerWorkspa
       const registration = await createRegistration(access_token, { synthetic_voter_id: voterId }, request.signal);
       if (request.signal.aborted) return;
       setSuccess(`Registration ${registration.synthetic_voter_id} was submitted for review.`);
-
     } catch (requestError) {
       if (request.signal.aborted) return;
       if (requestError instanceof IrisEnrollmentError && requestError.status === 401) {

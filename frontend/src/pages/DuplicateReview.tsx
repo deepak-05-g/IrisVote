@@ -1,3 +1,4 @@
+import { formatDate } from "../lib/dates";
 import { useState } from "react";
 import type { FormEvent } from "react";
 
@@ -42,9 +43,6 @@ function formatStatus(status: string): string {
   return status.replaceAll("_", " ").toLowerCase().replace(/^./, (letter) => letter.toUpperCase());
 }
 
-function formatDate(value: string): string {
-  return new Date(value).toLocaleString();
-}
 
 function availableStatuses(current: ReviewStatus): ReviewStatus[] {
   return REVIEW_STATUS_OPTIONS
@@ -295,7 +293,7 @@ function DashboardWorkspace({ access_token: accessToken, officer, onUnauthorized
               </div>
               <div className="dashboard-filters">
                 <label>Search alerts
-                  <input value={search} maxLength={10} placeholder="Voter ID or reference" disabled={isLoading}
+                  <input value={search} maxLength={12} placeholder="IV-… / A-1 / E-1" disabled={isLoading}
                     onChange={e => changeQueue({ statusFilter, sortBy, cursors: [], search: e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, "") })} />
                 </label>
                 <label>Eye side
@@ -331,6 +329,7 @@ function DashboardWorkspace({ access_token: accessToken, officer, onUnauthorized
               <label className="inline"><input type="checkbox" disabled={isLoading} checked={!currentOnly}
                 onChange={e => changeQueue({ statusFilter, sortBy, cursors: [], currentOnly: !e.target.checked })} />
                 Include superseded evidence</label>
+              <small>Use A- for an alert number or E- for a query enrollment.</small>
               {queue.pending ? <p role="status">Loading alerts…</p> : queue.error ? (
                 <p className="form-message error" role="alert">{queue.error.message} <Button type="button" onClick={() => { if (queue.error?.status === 409) changeQueue({ statusFilter, sortBy, cursors: [] }); else queue.reload(); }}>Reload alerts</Button></p>
               ) : alerts.length === 0 ? (
@@ -358,7 +357,7 @@ function DashboardWorkspace({ access_token: accessToken, officer, onUnauthorized
                             {alert.query_registration.synthetic_voter_id} ↔ {alert.candidate_registration.synthetic_voter_id}
                           </span>
                           <span>
-                            Normalized Hamming distance {alert.score.toFixed(4)} · threshold {alert.threshold.toFixed(4)} · {alert.eye_side} eye · {formatStatus(alert.status)}
+                            Normalized Hamming distance {alert.score.toFixed(4)} · threshold {alert.threshold.toFixed(4)} · {alert.eye_side} eye · <span className="badge">{formatStatus(alert.status)}</span>
                           </span>
                           <span>Created {formatDate(alert.created_at)}</span>
                         </button>

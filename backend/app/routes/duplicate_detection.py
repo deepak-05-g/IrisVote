@@ -263,7 +263,7 @@ def list_duplicate_alerts(
     _officer: DashboardOfficer,
     alert_status: Annotated[ReviewStatus | None, Query(alias="status")] = None,
     sort_by: AlertSort = "newest",
-    search: Annotated[str, Query(max_length=10, pattern=r"^[A-Za-z0-9-]*$")] = "",
+    search: Annotated[str, Query(max_length=12, pattern=r"^(?:[A-Za-z0-9-]{0,9}|[AE]-[0-9]{1,10})$")] = "",
     eye: Annotated[str, Query(pattern="^(left|right)?$")] = "",
     current_only: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
@@ -277,7 +277,10 @@ def list_duplicate_alerts(
         query = query.where(DuplicateAlert.superseded_at.is_(None))
     if eye:
         query = query.where(DuplicateAlert.eye_side == eye)
-    if search:
+    if search.startswith(("A-", "E-")) and search[2:].isdigit():
+        field = DuplicateAlert.id if search[0] == "A" else DuplicateAlert.enrollment_id
+        query = query.where(field == min(int(search[2:]), 2147483648))
+    elif search:
         ids = select(Registration.id).where(Registration.synthetic_voter_id.contains(search.upper()))
         queries = select(IrisEnrollment.id).where(IrisEnrollment.registration_id.in_(ids))
         conditions = [DuplicateAlert.candidate_registration_id.in_(ids), DuplicateAlert.enrollment_id.in_(queries)]

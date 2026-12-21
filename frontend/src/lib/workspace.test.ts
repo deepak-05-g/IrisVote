@@ -8,7 +8,7 @@ describe("workspace navigation and samples", () => {
     showRecord(view, "IV-ABCDEF");
     expect(view.get("registration-picker")).toEqual({ search: "IV-ABCDEF", registrationId: "", cursors: [] });
     showAlert(view, 17);
-    expect(view.get("queue")).toMatchObject({ search: "17", currentOnly: false, cursors: [] });
+    expect(view.get("queue")).toMatchObject({ search: "A-17", currentOnly: false, cursors: [] });
   });
   it("converts only a PNG source to a file", async () => {
     const file = fixtureFile({ sample: "A", frames: ["data:image/png;base64,YQ==", "ignored"] });

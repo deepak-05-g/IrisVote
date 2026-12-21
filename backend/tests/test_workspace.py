@@ -57,6 +57,9 @@ def test_walkthrough_counts_search_and_audit(api_client):
     assert not client.get(url + "?search=IV-NEW001", headers=auth).json()
     assert client.get(url + "?search=%25", headers=auth).status_code == 422
     alert, = client.get(url + "?search=iv-new000&eye=left", headers=auth).json()
+    for ref, field in (("A", "id"), ("E", "enrollment_id")):
+        assert client.get(url + f"?search={ref}-{alert[field]}", headers=auth).json() == [alert]
+        assert client.get(url + f"?search={ref}-999", headers=auth).json() == []
     assert alert["query_registration"]["synthetic_voter_id"] == "IV-NEW002" and alert["score"] == 0
     assert client.patch(f"{url}/{alert['id']}/review", headers=auth, json={
         "status": "DISMISSED", "expected_revision": alert["revision"], "note": "Synthetic exercise completed."
