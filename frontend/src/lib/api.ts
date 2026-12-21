@@ -264,7 +264,7 @@ async function parseApiResponse<T>(response: Response): Promise<T> {
   return body as T;
 }
 
-export type PageOptions = { before?: number; limit?: number; signal?: AbortSignal; search?: string };
+export type PageOptions = { before?: number; limit?: number; signal?: AbortSignal; search?: string; eye?: string; currentOnly?: boolean };
 
 function pageQuery(options: PageOptions) {
   const query = new URLSearchParams();
@@ -391,6 +391,8 @@ export async function listDuplicateAlerts(
 ): Promise<DuplicateAlert[]> {
   const query = pageQuery(options);
   query.set("sort_by", sortBy);
+  if (options.eye) query.set("eye", options.eye);
+  if (options.currentOnly) query.set("current_only", "true");
   if (status) query.set("status", status);
   return authenticatedList(`/api/v1/duplicate-alerts?${query}`, token, options.signal);
 }

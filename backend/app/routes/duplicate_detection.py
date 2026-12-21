@@ -263,6 +263,9 @@ def list_duplicate_alerts(
     _officer: DashboardOfficer,
     alert_status: Annotated[ReviewStatus | None, Query(alias="status")] = None,
     sort_by: AlertSort = "newest",
+    search: Annotated[str, Query(max_length=10, pattern=r"^[A-Za-z0-9-]*$")] = "",
+    eye: Annotated[str, Query(pattern="^(left|right)?$")] = "",
+    current_only: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
     before_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
@@ -270,6 +273,17 @@ def list_duplicate_alerts(
 ) -> list[dict]:
     lock_workflow(db, read_only=True)
     query = select(DuplicateAlert)
+    if current_only:
+        query = query.where(DuplicateAlert.superseded_at.is_(None))
+    if eye:
+        query = query.where(DuplicateAlert.eye_side == eye)
+    if search:
+        ids = select(Registration.id).where(Registration.synthetic_voter_id.contains(search.upper()))
+        queries = select(IrisEnrollment.id).where(IrisEnrollment.registration_id.in_(ids))
+        conditions = [DuplicateAlert.candidate_registration_id.in_(ids), DuplicateAlert.enrollment_id.in_(queries)]
+        if search.isdigit() and int(search) <= 2147483647:
+            conditions.extend([DuplicateAlert.id == int(search), DuplicateAlert.enrollment_id == int(search)])
+        query = query.where(or_(*conditions))
     if alert_status:
         query = query.where(DuplicateAlert.status == alert_status)
     if before_id is not None:
