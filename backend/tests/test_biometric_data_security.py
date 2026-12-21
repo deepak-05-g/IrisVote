@@ -29,6 +29,7 @@ from tests.iris_fixtures import synthetic_iris_png
 def _upload(client, registration_id: int = 1, filename: str = "eye.png"):
     return client.post(
         f"/api/v1/registrations/{registration_id}/iris-enrollments",
+        headers=auth_headers(client),
         data={"eye_side": "left"},
         files={"file": (filename, synthetic_iris_png(), "image/png")},
     )
@@ -135,6 +136,7 @@ def test_oversized_upload_is_rejected(api_client) -> None:
     client, _ = api_client
     response = client.post(
         "/api/v1/registrations/1/iris-enrollments",
+        headers=auth_headers(client),
         data={"eye_side": "left"},
         files={"file": ("large.png", b"x" * (10 * 1024 * 1024 + 1), "image/png")},
     )
@@ -199,12 +201,9 @@ def test_admin_deletion_preserves_registration_and_review_audit(api_client) -> N
     assert existing_enrollment.status_code == 201
     candidate_registration = client.post(
         "/api/v1/registrations",
+        headers=auth_headers(client),
         json={
             "synthetic_voter_id": "IV-TEST02",
-            "full_name": "Second Synthetic Voter",
-            "date_of_birth": "1991-02-03",
-            "address": "Synthetic test address",
-            "contact_number": None,
         },
     )
     assert candidate_registration.status_code == 201
@@ -222,6 +221,7 @@ def test_admin_deletion_preserves_registration_and_review_audit(api_client) -> N
         json={
             "status": "UNDER_REVIEW",
             "expected_status": "PENDING_REVIEW",
+            "expected_revision": 1,
             "note": "Synthetic investigation record retained for audit.",
         },
     )
@@ -337,12 +337,9 @@ def test_deleting_candidate_enrollment_removes_the_related_alert(api_client) -> 
     query_enrollment = _upload(client)
     candidate_registration = client.post(
         "/api/v1/registrations",
+        headers=auth_headers(client),
         json={
             "synthetic_voter_id": "IV-TEST03",
-            "full_name": "Third Synthetic Voter",
-            "date_of_birth": "1992-03-04",
-            "address": "Synthetic test address",
-            "contact_number": None,
         },
     )
     assert query_enrollment.status_code == 201

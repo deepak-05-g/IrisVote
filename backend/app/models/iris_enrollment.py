@@ -24,6 +24,7 @@ class IrisEnrollment(Base):
         ),
         Index("ix_iris_enrollments_registration_id", "registration_id"),
         Index("ix_iris_enrollments_status", "status"),
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -35,6 +36,7 @@ class IrisEnrollment(Base):
     dataset_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     subject_reference: Mapped[str | None] = mapped_column(String(120), nullable=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False)
+    failed_comparison_count: Mapped[int | None] = mapped_column(Integer)
     matching_status: Mapped[str] = mapped_column(
         String(32), nullable=False, default="ENROLLED", server_default="ENROLLED"
     )
@@ -43,6 +45,9 @@ class IrisEnrollment(Base):
     mask_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     template_width: Mapped[int | None] = mapped_column(Integer, nullable=True)
     template_height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    template_format_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
     quality_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     algorithm_version: Mapped[str] = mapped_column(String(80), nullable=False)
     failure_code: Mapped[str | None] = mapped_column(String(40), nullable=True)

@@ -2,16 +2,18 @@ from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.auth import DashboardOfficer, ReviewOfficer
+from app.auth import DashboardOfficer, ReviewOfficer, lock_officer_write
 from app.database.session import get_db
+from app.database.workflow_lock import lock_workflow
 from app.models.iris_enrollment import IrisEnrollment
 from app.models.iris_match import DuplicateAlert, DuplicateAlertReview, IrisMatchResult
 from app.models.officer import Officer
 from app.models.registration import Registration
+from app.routes.biometric_work import biometric_work_slot
 from app.schemas.duplicate_detection import (
     AlertSort,
     DuplicateAlertDetail,
@@ -54,7 +56,7 @@ def _matching_response(db: Session, enrollment_id: int) -> dict:
             )
         )
         or 0
-    ) if complete else 0
+    ) if complete else (enrollment.failed_comparison_count or 0)
     potential_matches = (
         db.scalar(
             select(func.count(func.distinct(IrisEnrollment.registration_id)))
@@ -75,6 +77,8 @@ def _matching_response(db: Session, enrollment_id: int) -> dict:
         "matching_failure_code": enrollment.matching_failure_code,
         "comparison_count": comparisons,
         "potential_match_count": potential_matches,
+        "algorithm_version": enrollment.algorithm_version,
+        "template_format_version": enrollment.template_format_version,
     }
 
 
@@ -95,6 +99,7 @@ def _enrollment_record(enrollment: IrisEnrollment) -> dict:
         "processing_status": enrollment.status,
         "matching_status": enrollment.matching_status,
         "algorithm_version": enrollment.algorithm_version,
+        "template_format_version": enrollment.template_format_version,
         "created_at": enrollment.created_at,
     }
 
@@ -139,6 +144,8 @@ def _alert_response(
         raise HTTPException(status_code=404, detail="Duplicate alert records are incomplete.")
     return {
         "id": alert.id,
+        "revision": alert.revision,
+        "superseded_at": alert.superseded_at,
         "enrollment_id": alert.enrollment_id,
         "candidate_registration_id": alert.candidate_registration_id,
         "candidate_enrollment_id": alert.candidate_enrollment_id,
@@ -153,6 +160,7 @@ def _alert_response(
         "eye_side": alert.eye_side,
         "status": alert.status,
         "algorithm_version": alert.algorithm_version,
+        "template_format_version": alert.template_format_version,
         "review_note": alert.review_note,
         "reviewed_by": alert.reviewed_by,
         "reviewed_at": alert.reviewed_at,
@@ -168,11 +176,13 @@ def get_officer_dashboard_summary(
     _officer: DashboardOfficer,
     db: Session = Depends(get_db),
 ) -> dict[str, int]:
+    lock_workflow(db, read_only=True)
     total_registrations = db.scalar(select(func.count(Registration.id))) or 0
     total_iris_enrollments = db.scalar(select(func.count(IrisEnrollment.id))) or 0
     status_counts = dict(
         db.execute(
-            select(DuplicateAlert.status, func.count(DuplicateAlert.id)).group_by(
+            select(DuplicateAlert.status, func.count(DuplicateAlert.id))
+            .where(DuplicateAlert.superseded_at.is_(None)).group_by(
                 DuplicateAlert.status
             )
         ).all()
@@ -197,11 +207,16 @@ def get_officer_dashboard_summary(
 )
 def trigger_matching(
     enrollment_id: int,
-    _officer: ReviewOfficer,
+    officer: ReviewOfficer,
     db: Session = Depends(get_db),
 ) -> dict:
     try:
-        run_1n_matching(db, enrollment_id)
+        with biometric_work_slot():
+            lock_officer_write(db, officer)
+            run_1n_matching(db, enrollment_id)
+            outcome = _matching_response(db, enrollment_id)
+            outcome["ranked_candidates"] = ranked_candidate_results(db, enrollment_id)
+            db.commit()
     except LookupError:
         raise HTTPException(status_code=404, detail="Iris enrollment was not found.") from None
     except MatchingFailure as error:
@@ -209,8 +224,6 @@ def trigger_matching(
     except SQLAlchemyError:
         db.rollback()
         raise HTTPException(status_code=500, detail="Matching could not be completed.") from None
-    outcome = _matching_response(db, enrollment_id)
-    outcome["ranked_candidates"] = ranked_candidate_results(db, enrollment_id)
     return outcome
 
 
@@ -223,6 +236,7 @@ def get_matching_status(
     _officer: DashboardOfficer,
     db: Session = Depends(get_db),
 ) -> dict:
+    lock_workflow(db, read_only=True)
     return _matching_response(db, enrollment_id)
 
 
@@ -235,6 +249,7 @@ def get_ranked_candidates(
     _officer: DashboardOfficer,
     db: Session = Depends(get_db),
 ) -> dict:
+    lock_workflow(db, read_only=True)
     if db.get(IrisEnrollment, enrollment_id) is None:
         raise HTTPException(status_code=404, detail="Iris enrollment was not found.")
     return {"results": ranked_candidate_results(db, enrollment_id)}
@@ -250,11 +265,23 @@ def list_duplicate_alerts(
     sort_by: AlertSort = "newest",
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
+    before_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
     db: Session = Depends(get_db),
 ) -> list[dict]:
+    lock_workflow(db, read_only=True)
     query = select(DuplicateAlert)
     if alert_status:
         query = query.where(DuplicateAlert.status == alert_status)
+    if before_id is not None:
+        anchor = db.get(DuplicateAlert, before_id)
+        if anchor is None:
+            raise HTTPException(status_code=409, detail="The queue changed. Return to its first page.")
+        older = or_(
+            DuplicateAlert.created_at < anchor.created_at,
+            and_(DuplicateAlert.created_at == anchor.created_at, DuplicateAlert.id < anchor.id),
+        )
+        query = query.where(or_(DuplicateAlert.score > anchor.score, and_(DuplicateAlert.score == anchor.score, older))
+                            if sort_by == "lowest_distance" else older)
     if sort_by == "lowest_distance":
         query = query.order_by(
             DuplicateAlert.score.asc(),
@@ -300,16 +327,21 @@ def get_duplicate_alert(
     alert_id: int,
     _officer: DashboardOfficer,
     db: Session = Depends(get_db),
+    history_limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    history_before_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
 ) -> dict:
+    lock_workflow(db, read_only=True)
     alert = db.get(DuplicateAlert, alert_id)
     if alert is None:
         raise HTTPException(status_code=404, detail="Duplicate alert was not found.")
     response = _alert_response(db, alert)
-    history = db.scalars(
-        select(DuplicateAlertReview)
-        .where(DuplicateAlertReview.alert_id == alert_id)
-        .order_by(DuplicateAlertReview.created_at, DuplicateAlertReview.id)
-    ).all()
+    history_query = select(DuplicateAlertReview).where(DuplicateAlertReview.alert_id == alert_id)
+    if history_before_id is not None:
+        history_query = history_query.where(DuplicateAlertReview.id < history_before_id)
+    if history_limit is not None:
+        history = list(reversed(db.scalars(history_query.order_by(DuplicateAlertReview.id.desc()).limit(history_limit)).all()))
+    else:
+        history = db.scalars(history_query.order_by(DuplicateAlertReview.created_at, DuplicateAlertReview.id)).all()
     reviewer_ids = {
         event.reviewer_officer_id for event in history if event.reviewer_officer_id
     }
@@ -344,7 +376,9 @@ def review_duplicate_alert(
     payload: DuplicateAlertReviewRequest,
     officer: ReviewOfficer,
     db: Session = Depends(get_db),
+    history_limit: Annotated[int | None, Query(ge=1, le=200)] = None,
 ) -> dict:
+    lock_officer_write(db, officer)
     alert = db.scalar(
         select(DuplicateAlert)
         .where(DuplicateAlert.id == alert_id)
@@ -353,6 +387,8 @@ def review_duplicate_alert(
     if alert is None:
         raise HTTPException(status_code=404, detail="Duplicate alert was not found.")
     previous_status = alert.status
+    if alert.superseded_at is not None or alert.revision != payload.expected_revision:
+        raise HTTPException(status_code=409, detail="This alert changed. Reload its evidence before saving your review.")
     if payload.expected_status is not None and payload.expected_status != previous_status:
         raise HTTPException(
             status_code=409,
@@ -367,6 +403,7 @@ def review_duplicate_alert(
             detail=f"Alert cannot move from {previous_status} to {payload.status}.",
         )
     alert.status = payload.status
+    alert.revision += 1
     alert.review_note = payload.note
     alert.reviewed_by = officer.id
     alert.reviewed_at = datetime.now(timezone.utc)
@@ -381,9 +418,10 @@ def review_duplicate_alert(
         )
     )
     try:
+        db.flush()
+        response = get_duplicate_alert(alert_id, officer, db, history_limit)
         db.commit()
-        db.refresh(alert)
     except SQLAlchemyError:
         db.rollback()
         raise HTTPException(status_code=500, detail="Review decision could not be saved.") from None
-    return get_duplicate_alert(alert.id, officer, db)
+    return response

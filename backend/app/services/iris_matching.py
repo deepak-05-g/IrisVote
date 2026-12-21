@@ -1,12 +1,13 @@
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.database.workflow_lock import lock_workflow
 from app.iris_engine.matching import IncompatibleTemplateError, compare_iris_templates
-from app.iris_engine.processing import ALGORITHM_VERSION
+from app.iris_engine.processing import ALGORITHM_VERSION, TEMPLATE_FORMAT_VERSION
 from app.models.iris_enrollment import IrisEnrollment
 from app.models.iris_match import DuplicateAlert, IrisMatchResult
 from app.models.registration import Registration
@@ -16,11 +17,14 @@ from app.services.iris_enrollments import (
     wipe_plaintext_buffer,
 )
 
+MAX_MATCH_CANDIDATES = 100
+
 
 class MatchingFailure(ValueError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+        self.comparison_count = 0
 
 
 class InvalidMatchingThreshold(ValueError):
@@ -46,8 +50,14 @@ def get_matching_threshold() -> float:
 
 
 def _decrypt_template(enrollment: IrisEnrollment) -> tuple[bytearray, bytearray]:
-    if enrollment.algorithm_version != ALGORITHM_VERSION:
-        raise MatchingFailure("INCOMPATIBLE_TEMPLATE", "Stored iris templates use incompatible algorithms.")
+    if (
+        enrollment.algorithm_version != ALGORITHM_VERSION
+        or enrollment.template_format_version != TEMPLATE_FORMAT_VERSION
+    ):
+        raise MatchingFailure(
+            "INCOMPATIBLE_TEMPLATE",
+            "Stored iris templates use an unsupported algorithm or format.",
+        )
     try:
         return decrypt_enrollment_template(enrollment)
     except EncryptionNotConfigured:
@@ -59,19 +69,10 @@ def _decrypt_template(enrollment: IrisEnrollment) -> tuple[bytearray, bytearray]
         raise MatchingFailure("INVALID_TEMPLATE", "A stored iris template could not be read.") from None
 
 
-def _record_failure(db: Session, enrollment_id: int, code: str) -> MatchingOutcome:
-    db.rollback()
-    enrollment = db.get(IrisEnrollment, enrollment_id)
-    if enrollment is None:
-        raise LookupError("Iris enrollment was not found")
-    enrollment.matching_status = "MATCHING_FAILED"
-    enrollment.matching_failure_code = code
-    db.commit()
-    return MatchingOutcome("MATCHING_FAILED", 0, 0)
-
-
 def run_1n_matching(db: Session, enrollment_id: int) -> MatchingOutcome:
-    enrollment = db.get(IrisEnrollment, enrollment_id)
+    """Stage one complete result set. The caller commits it with the API outcome."""
+    lock_workflow(db)
+    enrollment = db.get(IrisEnrollment, enrollment_id, populate_existing=True)
     if enrollment is None:
         raise LookupError("Iris enrollment was not found")
     if enrollment.status != "PROCESSED":
@@ -79,18 +80,21 @@ def run_1n_matching(db: Session, enrollment_id: int) -> MatchingOutcome:
 
     try:
         threshold = get_matching_threshold()
-    except InvalidMatchingThreshold:
-        return _record_failure(db, enrollment_id, "INVALID_THRESHOLD")
+        return _match(db, enrollment, threshold)
+    except (MatchingFailure, InvalidMatchingThreshold) as error:
+        enrollment.matching_status = "MATCHING_FAILED"
+        enrollment.matching_failure_code = (
+            error.code if isinstance(error, MatchingFailure) else "INVALID_THRESHOLD"
+        )
+        enrollment.failed_comparison_count = error.comparison_count if isinstance(error, MatchingFailure) else 0
+        db.flush()
+        return MatchingOutcome("MATCHING_FAILED", enrollment.failed_comparison_count, 0)
 
-    enrollment.matching_status = "MATCHING"
-    enrollment.matching_failure_code = None
-    db.commit()
 
+def _match(db: Session, enrollment: IrisEnrollment, threshold: float) -> MatchingOutcome:
     query_buffers: tuple[bytearray, bytearray] | None = None
+    comparisons = []
     try:
-        enrollment = db.get(IrisEnrollment, enrollment_id)
-        if enrollment is None:
-            raise MatchingFailure("ENROLLMENT_NOT_FOUND", "Iris enrollment was not found.")
         query_buffers = _decrypt_template(enrollment)
         query_template, query_mask = query_buffers
         candidates = db.scalars(
@@ -102,8 +106,20 @@ def run_1n_matching(db: Session, enrollment_id: int) -> MatchingOutcome:
                 IrisEnrollment.id != enrollment.id,
             )
             .order_by(IrisEnrollment.id)
+            .limit(MAX_MATCH_CANDIDATES + 1)
         ).all()
+        if len(candidates) > MAX_MATCH_CANDIDATES:
+            raise MatchingFailure(
+                "GALLERY_LIMIT",
+                "The local research gallery exceeds the matching limit.",
+            )
 
+        existing_results = {
+            row.candidate_enrollment_id: row
+            for row in db.scalars(select(IrisMatchResult).where(
+                IrisMatchResult.query_enrollment_id == enrollment.id
+            ))
+        }
         per_registration: dict[int, tuple[IrisEnrollment, float, int, int]] = {}
         for candidate in candidates:
             if (
@@ -132,25 +148,7 @@ def run_1n_matching(db: Session, enrollment_id: int) -> MatchingOutcome:
                 wipe_plaintext_buffer(candidate_template)
                 wipe_plaintext_buffer(candidate_mask)
 
-            matched = comparison.distance <= threshold
-            result = db.scalar(
-                select(IrisMatchResult).where(
-                    IrisMatchResult.query_enrollment_id == enrollment.id,
-                    IrisMatchResult.candidate_enrollment_id == candidate.id,
-                )
-            )
-            if result is None:
-                result = IrisMatchResult(
-                    query_enrollment_id=enrollment.id,
-                    candidate_enrollment_id=candidate.id,
-                )
-                db.add(result)
-            result.normalized_hamming_distance = comparison.distance
-            result.threshold = threshold
-            result.valid_bits = comparison.valid_bits
-            result.angular_shift = comparison.angular_shift
-            result.potential_match = matched
-            result.algorithm_version = ALGORITHM_VERSION
+            comparisons.append((candidate.id, comparison))
 
             best = per_registration.get(candidate.registration_id)
             candidate_score = (
@@ -162,50 +160,66 @@ def run_1n_matching(db: Session, enrollment_id: int) -> MatchingOutcome:
             if best is None or comparison.distance < best[1]:
                 per_registration[candidate.registration_id] = candidate_score
 
-        potential_count = 0
-        for candidate_registration_id, best in per_registration.items():
-            candidate, distance, valid_bits, angular_shift = best
-            existing_alert = db.scalar(
-                select(DuplicateAlert).where(
-                    DuplicateAlert.enrollment_id == enrollment.id,
-                    DuplicateAlert.candidate_registration_id == candidate_registration_id,
-                )
-            )
-            if distance <= threshold:
-                potential_count += 1
-                if existing_alert is None:
-                    db.add(
-                        DuplicateAlert(
-                            enrollment_id=enrollment.id,
-                            candidate_registration_id=candidate_registration_id,
-                            candidate_enrollment_id=candidate.id,
-                            score=distance,
-                            threshold=threshold,
-                            valid_bits=valid_bits,
-                            angular_shift=angular_shift,
-                            eye_side=enrollment.eye_side,
-                            status="PENDING_REVIEW",
-                            algorithm_version=ALGORITHM_VERSION,
-                        )
-                    )
-                else:
-                    existing_alert.candidate_enrollment_id = candidate.id
-                    existing_alert.score = distance
-                    existing_alert.threshold = threshold
-                    existing_alert.valid_bits = valid_bits
-                    existing_alert.angular_shift = angular_shift
-                    existing_alert.algorithm_version = ALGORITHM_VERSION
 
-        enrollment.matching_status = (
-            "MATCHED_REVIEW_REQUIRED" if potential_count else "NO_POTENTIAL_MATCH"
-        )
+        for candidate_id, comparison in comparisons:
+            result = existing_results.get(candidate_id)
+            if result is None:
+                result = IrisMatchResult(query_enrollment_id=enrollment.id, candidate_enrollment_id=candidate_id)
+                db.add(result)
+            result.normalized_hamming_distance = comparison.distance
+            result.threshold = threshold
+            result.valid_bits = comparison.valid_bits
+            result.angular_shift = comparison.angular_shift
+            result.potential_match = comparison.distance <= threshold
+            result.algorithm_version = ALGORITHM_VERSION
+            result.template_format_version = TEMPLATE_FORMAT_VERSION
+
+        qualifying = {key: row for key, row in per_registration.items() if row[1] <= threshold}
+        active_alerts = db.scalars(select(DuplicateAlert).where(
+            DuplicateAlert.enrollment_id == enrollment.id,
+            DuplicateAlert.superseded_at.is_(None),
+        )).all()
+        for alert in active_alerts:
+            best = qualifying.get(alert.candidate_registration_id)
+            if best is not None and (
+                alert.candidate_enrollment_id, alert.score, alert.threshold,
+                alert.valid_bits, alert.angular_shift, alert.algorithm_version,
+                alert.template_format_version,
+            ) == (
+                best[0].id, best[1], threshold, best[2], best[3],
+                ALGORITHM_VERSION, TEMPLATE_FORMAT_VERSION,
+            ):
+                del qualifying[alert.candidate_registration_id]
+            else:
+                alert.superseded_at = datetime.now(timezone.utc)
+                alert.revision += 1
+        # Release the old active-pair index entries before publishing replacements.
+        db.flush()
+        for registration_id, (candidate, distance, bits, shift) in qualifying.items():
+            db.add(DuplicateAlert(
+                enrollment_id=enrollment.id,
+                candidate_registration_id=registration_id,
+                candidate_enrollment_id=candidate.id,
+                score=distance,
+                threshold=threshold,
+                valid_bits=bits,
+                angular_shift=shift,
+                eye_side=enrollment.eye_side,
+                status="PENDING_REVIEW",
+                algorithm_version=ALGORITHM_VERSION,
+                template_format_version=TEMPLATE_FORMAT_VERSION,
+            ))
+
+        for candidate_id in existing_results.keys() - {candidate.id for candidate in candidates}:
+            db.delete(existing_results[candidate_id])
+        potential_count = sum(row[1] <= threshold for row in per_registration.values())
+        enrollment.matching_status = "MATCHED_REVIEW_REQUIRED" if potential_count else "NO_POTENTIAL_MATCH"
         enrollment.matching_failure_code = None
-        db.commit()
+        enrollment.failed_comparison_count = None
+        db.flush()
         return MatchingOutcome(enrollment.matching_status, len(candidates), potential_count)
     except MatchingFailure as error:
-        return _record_failure(db, enrollment_id, error.code)
-    except SQLAlchemyError:
-        _record_failure(db, enrollment_id, "MATCHING_DATABASE_ERROR")
+        error.comparison_count = len(comparisons)
         raise
     finally:
         if query_buffers is not None:
@@ -251,6 +265,8 @@ def ranked_candidate_results(db: Session, enrollment_id: int) -> list[dict]:
                 "angular_shift": row.angular_shift,
                 "eye_side": candidate.eye_side,
                 "potential_match": row.potential_match,
+                "algorithm_version": row.algorithm_version,
+                "template_format_version": row.template_format_version,
             }
         )
     return sorted(result, key=lambda item: (item["score"], item["candidate_registration_id"]))

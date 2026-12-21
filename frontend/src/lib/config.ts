@@ -25,6 +25,9 @@ export function getApiBaseUrl(
       "VITE_API_URL must be an HTTP or HTTPS URL without credentials, query, or fragment.",
     );
   }
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    throw new Error("VITE_API_URL must point to the loopback interface for IrisVote.");
+  }
   return value.replace(/\/+$/, "");
 }
 

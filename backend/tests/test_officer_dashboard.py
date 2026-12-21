@@ -9,11 +9,9 @@ from tests.iris_fixtures import synthetic_iris_png
 def _create_registration(client, suffix: str) -> int:
     response = client.post(
         "/api/v1/registrations",
+        headers=auth_headers(client),
         json={
             "synthetic_voter_id": f"IV-{suffix}",
-            "full_name": f"Synthetic {suffix}",
-            "date_of_birth": "1990-04-12",
-            "address": "Synthetic test address",
         },
     )
     assert response.status_code == 201
@@ -23,6 +21,7 @@ def _create_registration(client, suffix: str) -> int:
 def _enroll(client, registration_id: int) -> None:
     response = client.post(
         f"/api/v1/registrations/{registration_id}/iris-enrollments",
+        headers=auth_headers(client),
         data={"eye_side": "left"},
         files={"file": ("synthetic-eye.png", synthetic_iris_png(), "image/png")},
     )
@@ -46,6 +45,7 @@ def _review(client, alert: dict, status: str, note: str) -> dict:
         json={
             "status": status,
             "expected_status": alert["status"],
+            "expected_revision": alert["revision"],
             "note": note,
         },
     )
@@ -190,14 +190,18 @@ def test_alert_detail_returns_safe_record_and_enrollment_comparison(api_client) 
     assert detail["score"] == alert["score"]
     assert detail["threshold"] == alert["threshold"]
     assert detail["algorithm_version"]
+    assert detail["template_format_version"] == 1
     assert "date_of_birth" not in detail["query_registration"]
     assert "address" not in detail["query_registration"]
     assert "contact_number" not in detail["query_registration"]
     response_keys = _response_keys(detail)
     assert not any(
-        "template" in key.lower()
-        or "ciphertext" in key.lower()
-        or "biometric_file" in key.lower()
+        key.lower() != "template_format_version"
+        and (
+            "template" in key.lower()
+            or "ciphertext" in key.lower()
+            or "biometric_file" in key.lower()
+        )
         for key in response_keys
     )
 
@@ -225,6 +229,7 @@ def test_review_requires_meaningful_note_valid_transition_and_current_status(api
         json={
             "status": "UNDER_REVIEW",
             "expected_status": "PENDING_REVIEW",
+            "expected_revision": alert["revision"],
             "note": "Started",
         },
     )
@@ -234,6 +239,7 @@ def test_review_requires_meaningful_note_valid_transition_and_current_status(api
         json={
             "status": "CONFIRMED_POTENTIAL_DUPLICATE",
             "expected_status": "PENDING_REVIEW",
+            "expected_revision": alert["revision"],
             "note": "Confirming this for follow-up investigation.",
         },
     )
@@ -243,6 +249,7 @@ def test_review_requires_meaningful_note_valid_transition_and_current_status(api
         json={
             "status": "UNDER_REVIEW",
             "expected_status": "DISMISSED",
+            "expected_revision": alert["revision"],
             "note": "Starting review with a stale status value.",
         },
     )
@@ -257,7 +264,7 @@ def test_review_requires_meaningful_note_valid_transition_and_current_status(api
     assert short_note.status_code == 422
     assert invalid_transition.status_code == 409
     assert stale_status.status_code == 409
-    assert legacy_update.status_code == 200
+    assert legacy_update.status_code == 422
 
 
 def test_dismissal_preserves_auditable_review_history(api_client) -> None:

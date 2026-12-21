@@ -1,7 +1,7 @@
 # IrisVote
 
 IrisVote is an academic prototype using synthetic voter registrations and iris
-image processing. Stage 3 enrolls left/right research or consented test iris
+image processing. Stage 3 enrolls left/right synthetic or authorized research iris
 images. Stage 4 compares same-eye templates and raises provisional potential
 duplicate alerts for human review. It does not implement liveness detection or
 voting, and it never automatically rejects a registration.
@@ -30,18 +30,20 @@ npm install
 npm run dev
 ```
 
-The development server is available at `http://localhost:5173`.
+The development server is available at `http://localhost:5173` and binds to
+loopback. Manrope and DM Mono are bundled locally with their license notices.
+[Manrope license](frontend/public/fonts/Manrope-OFL.txt) · [DM Mono license](frontend/public/fonts/DM-Mono-OFL.txt)
 
 ## Backend setup
 
-Create a virtual environment and install the dependencies:
+Use Python 3.11 or newer. Create a virtual environment and install the dependencies:
 
 ```powershell
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-uvicorn app.main:app --reload
+python -m uvicorn app.main:app --host 127.0.0.1 --no-access-log --reload
 ```
 
 The API is available at `http://localhost:8000`.
@@ -55,13 +57,16 @@ Apply database migrations from the `backend` directory:
 python -m alembic upgrade head
 ```
 
-The registration endpoint is `POST /api/v1/registrations`. It accepts synthetic
-IDs in the `IV-XXXXXX` format and stores new applications with
-`PENDING_REVIEW` status. Duplicate synthetic IDs return `409 Conflict`.
+The registration endpoint is `POST /api/v1/registrations`. ADMIN and REVIEWER
+accounts can submit a `synthetic_voter_id` in the `IV-XXXXXX` format. The API
+populates the legacy name, date and address columns using fictional defaults,
+leaves contact empty, and stores the new application with `PENDING_REVIEW`
+status. Duplicate IDs return `409 Conflict`. Registration listings return
+only the numeric reference and synthetic ID.
 
 ## Iris enrollment (Stage 3)
 
-Set an encryption key before running the API. Generate one once in a trusted
+Set an encryption key before running the API. For a fresh database, generate one once in a trusted
 local environment, keep it in your untracked `.env`, and back it up securely;
 losing it makes stored templates unreadable:
 
@@ -78,10 +83,11 @@ migration using the database setup commands above:
 python -m alembic upgrade head
 ```
 
-Open `http://localhost:5173/iris-enrollment` after starting the frontend and
-backend. Create a synthetic registration first. Upload a clear, centered PNG or
-JPEG research/consented iris image (10 MB maximum; 128–4096 pixels per side and
-at most 16 megapixels total).
+Keep the configured key for an existing database. Open
+`http://localhost:5173/iris-enrollment` as an ADMIN or REVIEWER after creating a
+synthetic registration. Choose **Use generated demo image** or select a
+synthetic PNG or JPEG. Each upload accepts one file up to 10 MiB, with 128–4096
+pixels per side and at most 16 million pixels in total.
 The UI previews the image, allows left/right eye selection, reports processing
 status and shows non-sensitive quality indicators. Raw images are not retained
 in application storage or the database. Multipart parsing may temporarily spool
@@ -103,13 +109,21 @@ plaintext-storage fallback.
 
 Original uploaded images are not stored in the database, application files, or a
 static web directory. The API ignores the supplied filename, checks the
-declared format against the image signature, decodes the content with OpenCV,
-and enforces the upload-size and dimension limits above. FastAPI may temporarily
-spool a multipart upload to the operating system's temporary directory; IrisVote
-closes that upload when reading finishes, clears the validation and processing
-grayscale buffers, and overwrites its mutable in-memory upload buffer as
-best-effort measures. The host's temporary storage, backups, permissions, and
-cleanup policy remain outside application control.
+declared format against the image signature, inspects the encoded image
+structure and dimensions, decodes the content once with OpenCV, and verifies
+the decoded dimensions. The API checks upload role and research mode before
+reading multipart data. It accepts up to four text fields, depending on the
+route, with 256 bytes per text field, a 12 MiB total body cap, and a 15-second
+multipart read deadline. Up to two upload or retry requests can hold processing
+slots per process. Competing requests receive HTTP 429 and a retry delay. The
+matching stage bounds its gallery at 100 candidate templates and records
+`GALLERY_LIMIT` when the scan would exceed it.
+
+The multipart parser can temporarily spool to the operating system's temporary
+directory. IrisVote closes the spool before processing, cleans up rejected
+or interrupted uploads, clears the grayscale buffer and overwrites its
+mutable in-memory upload buffer as best-effort measures. The host controls
+temporary storage, backups, permissions and cleanup policy.
 
 The matcher decrypts templates only in the backend operation. It uses mutable
 buffers and overwrites them after comparisons as a best-effort reduction of
@@ -131,6 +145,12 @@ physical erasure from PostgreSQL write-ahead logs, filesystem snapshots, or
 backups. Define and enforce suitable backup retention and access controls before
 using sensitive data. This prototype does not implement per-record encryption
 keys or cryptographic erasure.
+
+Use fictional details in the live investigation and archive notes. Keep
+operational and audit records only for the approved prototype study period
+under restricted access. This version retains the audit history and provides
+administrator deletion for individual live enrollments. Automatic expiration
+of audit records and deletion from backups are separate operational work.
 
 #### Fernet key rotation
 
@@ -171,11 +191,15 @@ requires license agreements for its datasets, institutional authorization for
 execution of the agreement, and approval before download instructions are
 provided. Review the current agreement and seek permission directly from CVRL.
 No research dataset is downloaded or bundled with IrisVote. After obtaining
-permission, import one image at a time through the UI's “Licensed research
-dataset” source; the image and subject reference are not distributed by this
-project. Keep data in a controlled location outside the repository. The import
-endpoint stores the dataset name and supplied subject reference as metadata, not
-the image itself.
+permission for the intended use, configure `IRISVOTE_RESEARCH_DATASET` with an
+approved lowercase code such as `approved-fixtures` and restart the API. A blank
+value disables imports. An ADMIN can use the **Approved research dataset**
+source to import one image at a time. Assign pseudonyms in the form
+`R-` followed by 16 upper-case hexadecimal characters, and keep any mapping and
+dataset files outside the repository. The API stores the code and pseudonym
+with the enrollment and excludes both from enrollment history and status
+responses. The live metadata is removed with that enrollment during biometric
+deletion.
 
 ### Processing method and limitations
 
@@ -187,6 +211,40 @@ dark/bright pixels; and encodes the signs of even/odd 1-D Gabor filter responses
 as a packed binary template and validity mask. Template and mask bytes are
 Fernet-encrypted at rest with `IRIS_TEMPLATE_ENCRYPTION_KEY`. Public API
 responses never include either template or mask.
+
+### V1 algorithm configuration and version compatibility
+
+The algorithm identifier remains `opencv-hough-rubber-sheet-gabor-v1`. The
+separate integer `template_format_version` is `1`; it identifies the packed
+layout, not recognition quality. Format 1 contains two 64 x 256 Boolean bit
+planes, flattened in plane/row/column order and packed most-significant-bit
+first (`numpy.packbits(bitorder="big")`). The template and validity mask are
+each 4,096 bytes. Enrollment, comparison-result, and alert rows record both
+versions. Unsupported algorithm or format versions fail matching with
+`INCOMPATIBLE_TEMPLATE`; they are not decoded as the current format.
+
+The project requires Python 3.11 or newer. The regression run used Python
+3.13.7, NumPy 2.2.6, and OpenCV 4.12.0; the pinned processing dependencies are
+`numpy==2.2.6` and `opencv-python-headless==4.12.0.88`. The complete pinned
+backend dependency list is in `backend/requirements.txt`.
+
+| Stage | V1 configuration |
+| --- | --- |
+| Input | PNG/JPEG, 128-4096 pixels per side, at most 16 million pixels; dimensions are checked from headers and after decode. |
+| Pupil | 12th-percentile grayscale threshold clamped to 10-55; 3 x 3 morphological opening; contour area 0.0004-0.06 of image area; circularity at least 0.58; enclosing radius 5 pixels to `int(0.16 x shorter image side)`; pupil center strictly within the central 20-80% of each axis. The most circular qualifying contour wins. |
+| Outer boundary | 9 x 9 Gaussian blur, sigma 2; Hough gradient circles with `dp=1.2`, `param1=100`, `param2=28`, and `minDist=max(20, int(2 x pupil radius))`. Radius is constrained to `max(int(1.8 x pupil radius), int(0.08 x shorter side))` through `min(int(5 x pupil radius), int(0.48 x shorter side))`; center offset is at most 0.18 of candidate radius and candidate radius must exceed 1.7 pupil radii. The accepted candidate minimizes normalized center offset. |
+| Normalization | 256 angular samples over `[0, 2*pi)` and 64 radial samples including both boundaries; OpenCV bilinear remapping with constant-zero border fill. |
+| Validity mask | Normalized intensities 10-245; a 1 x 31 erosion uses `BORDER_REPLICATE` along the angular dimension. At least 45% support is required for processing; matching separately requires 2,048 overlapping valid bits. This is not eyelid/eyelash segmentation, and the erosion boundary is not circular. |
+| Feature code | Two 31 x 1 Gabor filters (`sigma=4`, `theta=0`, `lambda=8`, `gamma=1`, phases 0 and pi/2, `CV_32F`); each response is encoded by its non-negative sign. |
+| Comparison | Masked normalized Hamming distance; the candidate code and mask are rolled together from -8 to +8 angular columns. Lowest distance wins, then smallest absolute shift; iteration order makes a remaining signed tie deterministic. `IRIS_MATCH_THRESHOLD` defaults to 0.30 and accepts 0-0.5; it is provisional, not validated. |
+
+Migration `20261206_0007` adds the format-version columns with default `1`
+for existing records. It does not rewrite encrypted templates, scores,
+thresholds, or review history. `algorithm_version` and the template-format
+version must both be retained when exporting or interpreting comparison
+evidence. Any future change to packed bits, phase ordering, mask semantics, or
+score meaning requires a new compatible version and regression evidence; this
+Stage 4 work does not change v1 feature generation or matching behavior.
 
 This is a conventional prototype pipeline, not a validated biometric product.
 The segmentation is circular and may fail on off-axis, occluded, visible-light,
@@ -200,6 +258,7 @@ The enrollment APIs are:
 - `GET /api/v1/registrations` — list minimal synthetic registration summaries.
 - `POST /api/v1/registrations/{id}/iris-enrollments` — manual image upload.
 - `POST /api/v1/research-datasets/import` — controlled single-image research import.
+- `GET /api/v1/research-datasets/import-settings` — administrator-only configured dataset code.
 - `GET /api/v1/registrations/{id}/iris-enrollments` — enrollment history.
 - `GET /api/v1/iris-enrollments/{id}` — processing status.
 
@@ -222,12 +281,14 @@ not a scientifically established value. No suitably licensed dataset was
 available for this implementation to evaluate genuine/impostor distributions
 or false-match/false-non-match rates. Obtain dataset access and evaluate the
 algorithm before changing the prototype into any operational use. The actual
-distance, threshold, valid bit count, rotation shift and algorithm version are
-stored for each template comparison. Only the best qualifying template pair
-per candidate registration creates a unique alert for a query enrollment.
+distance, threshold, valid bit count, rotation shift, algorithm version, and
+template-format version are stored for each template comparison. Only the best
+qualifying template pair per candidate registration creates a unique alert
+for a query enrollment.
 
-Enrollment matching states include `MATCHING`, `MATCHED_REVIEW_REQUIRED`,
-`NO_POTENTIAL_MATCH` and `MATCHING_FAILED`. A match failure does not undo a
+Enrollment matching states include `ENROLLED` (waiting for matching or a
+refresh), `MATCHED_REVIEW_REQUIRED`, `NO_POTENTIAL_MATCH`, and
+`MATCHING_FAILED`. The database publishes matching outcomes on commit. A match failure does not undo a
 successfully saved enrollment. Potential matches create `PENDING_REVIEW`
 alerts; reviewers can set `UNDER_REVIEW`,
 `CONFIRMED_POTENTIAL_DUPLICATE`, `DISMISSED` or `ESCALATED`. Review notes,
@@ -294,7 +355,26 @@ restricted to administrators and reviewers:
 - `GET /api/v1/duplicate-alerts/{id}` — alert, two registration summaries,
   enrollment timestamps/statuses and review history.
 - `PATCH /api/v1/duplicate-alerts/{id}/review` — review decision, note and
-  optional `expected_status` concurrency check (sent by the dashboard).
+  a required `expected_revision` concurrency check and optional `expected_status`.
+
+Stage 2 adds Alembic revision `20261206_0006`, followed by Stage 4 revision
+`20261206_0007` for template-format metadata. Stop API workers before running
+`python -m alembic upgrade head`, then restart the updated frontend and API
+together. Both migrations preserve existing alerts, reviews, ciphertext and
+keys. Revision `0006` marks any legacy interrupted `MATCHING` enrollment ready
+for retry and adds the partial unique index that allows one current alert per
+query and candidate registration while retaining superseded evidence as long
+as related enrollments remain live. Revision `0007` assigns existing
+enrollments, comparisons and alerts format version 1 without rewriting their
+encrypted templates or historical review evidence. A downgrade of `0006` will
+refuse to recreate the old unique constraint if a pair has more than one
+evidence version.
+
+Reviews and account changes return HTTP 409 for stale revisions. The browser
+reloads changed evidence or the account list and leaves any resubmission to the
+officer. Repeated deletes return 404, and repeated identical matching runs
+reuse the current alert. The deletion audit preserves decisions and notes
+without image data, templates, masks or comparison scores.
 
 Review notes must contain at least 10 non-whitespace characters. Status
 transitions are validated; the dashboard requires confirmation before changing
@@ -315,20 +395,22 @@ or deleting any existing review records.
 
 Officer passwords are stored as Argon2id hashes. Login issues an HS256-signed
 JWT with a configurable lifetime of 1–60 minutes (15 minutes by default).
-Tokens are kept in frontend memory only and are lost when the page is reloaded.
+Tokens are kept in frontend memory across in-app navigation and are lost when
+the page is reloaded.
 Logout and account role/status changes increment the officer's token version,
 revoking previously issued tokens on their next request. There are no refresh
 tokens or public self-registration endpoints.
 
 Roles:
 
-| Role | Dashboard and alert reads | Matching retry and alert review | Officer account management |
-| --- | --- | --- | --- |
-| `ADMIN` | Yes | Yes | Yes |
-| `REVIEWER` | Yes | Yes | No |
-| `VIEWER` | Read-only | No | No |
+| Role | Dashboard and alert reads | Registration and enrollment | Matching retry and alert review | Research import | Account management and biometric deletion |
+| --- | --- | --- | --- | --- | --- |
+| `ADMIN` | Yes | Yes | Yes | Configured dataset only | Yes |
+| `REVIEWER` | Yes | Yes | Yes | No | No |
+| `VIEWER` | Read-only | No | No | No | No |
 
-All role decisions are enforced by backend dependencies. Account creation,
+All role decisions are enforced by backend dependencies. Intake is one shared
+local synthetic workspace for its authorized officers. Account creation,
 role changes and activation/deactivation are recorded in an append-only
 officer audit table. An administrator cannot change their own role or status,
 and the backend prevents demoting or deactivating the last active
@@ -369,7 +451,7 @@ existing access tokens.
 
    ```powershell
    Set-Location backend
-   python -m uvicorn app.main:app --reload
+   python -m uvicorn app.main:app --host 127.0.0.1 --no-access-log --reload
    ```
 
    ```powershell
@@ -451,10 +533,10 @@ Polling verification remains a future stage.
 
 The supported prototype workflow is:
 
-1. Create a registration with fictional data at `/register`. The API validates
+1. As ADMIN or REVIEWER, create a generated registration at `/register`. The API validates
    the synthetic voter ID and returns `409` if the unique ID already exists.
-2. Select that application at `/iris-enrollment` and upload a licensed research
-   or consented synthetic test image. Failed processing is recorded as a failed
+2. Select that application at `/iris-enrollment` and generate or select a synthetic
+   iris image. Failed processing is recorded as a failed
    attempt without a template; uploaded images are not retained by IrisVote.
 3. Successfully processed templates are encrypted at rest. The backend runs
    the existing same-eye 1:N matching workflow. Matching failures are reported
@@ -467,8 +549,14 @@ The supported prototype workflow is:
    non-biometric review history remain in the restricted audit tables.
 
 This sequence is exercised with synthetic records and generated test images.
-Backend tests use an isolated in-memory SQLite database and do not connect to
-the application PostgreSQL database.
+Backend tests use an isolated in-memory SQLite database by default. The
+optional PostgreSQL tests target two explicitly named, empty databases on a
+disposable loopback PostgreSQL server. Create `irisvote_security_test_fresh`
+and `irisvote_security_test_seeded` in that cluster and pass the first database's
+URL via `IRISVOTE_POSTGRES_TEST_URL` using host `127.0.0.1` and an explicit test port.
+The tests use synthetic seed records and ephemeral test keys, migrate both
+databases and verify the API workflow. Use a disposable cluster for each run
+and keep the application database and its volume out of this setup.
 
 From `backend`, run the backend suite and Python compilation:
 
@@ -492,6 +580,36 @@ npm run build
 npm run lint
 ```
 
+### Built frontend and repeatable browser tests
+
+For a private local preview, build from `frontend` with the default
+same-origin API configuration, start FastAPI on `127.0.0.1:8000`, and run
+`npm run preview`. Vite serves the built app and its deep links on loopback and
+forwards `/api` to the local API. Registration search, filters, and page
+positions are held in the current officer session's memory.
+
+The automated Playwright suite uses an installed Chrome browser and a new,
+empty PostgreSQL database named `irisvote_browser_test` in a disposable
+loopback cluster. Use a separate database from the API and PostgreSQL
+integration test databases. Set `IRISVOTE_BROWSER_TEST_URL` to its
+`postgresql+psycopg` URL using `127.0.0.1` and an explicit test port. The
+runner refuses an occupied database, applies and verifies migration
+`20261206_0007`, seeds fictional fixtures, and stops its loopback server when
+the suite exits. Playwright uses the installed Chrome channel by default.
+Set `IRISVOTE_CHROME_EXECUTABLE` if Chrome is elsewhere. If Python is outside
+the active environment, set `IRISVOTE_TEST_PYTHON` to the backend virtual
+environment's interpreter.
+
+From `frontend`, run `npm ci`, `npm run build`, then `npm run test:e2e`.
+The suite leaves the dedicated test records in the disposable cluster. Use
+another empty browser test database in a disposable cluster for the next run.
+The application database, volume and configured keys are separate from this
+test setup.
+
+On a network interruption, reload the affected list or history to check what
+was saved. The browser avoids automatically repeating writes. A review conflict
+reloads evidence and keeps the draft for explicit reconsideration.
+
 The backend and Alembic load the ignored repository-level `.env` through
 `python-dotenv`. Vite reads its ignored `frontend/.env`; only put non-secret
 frontend settings such as `VITE_API_URL` there. Copy `frontend/.env.example`
@@ -504,9 +622,10 @@ apply changed port bindings; inspect the current container before starting it.
 | --- | --- |
 | `DATABASE_URL` | SQLAlchemy PostgreSQL connection for the API and Alembic. |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Local PostgreSQL settings; set the password explicitly in the ignored `.env`. |
-| `VITE_API_URL` | Frontend API origin; local Vite development defaults to `http://localhost:8000`, production builds use same-origin paths when unset. |
+| `VITE_API_URL` | Explicit loopback API origin. Local Vite development defaults to `http://localhost:8000`. Production builds use same-origin paths when unset. |
 | `IRIS_TEMPLATE_ENCRYPTION_KEY` | Required Fernet key for template encryption/decryption; see Stage 7 key handling and rotation instructions. |
 | `IRIS_MATCH_THRESHOLD` | Provisional normalized-distance threshold from 0 to 0.5; not an accuracy claim. |
+| `IRISVOTE_RESEARCH_DATASET` | Optional approved dataset code. Leave blank for synthetic-only demonstrations. |
 | `OFFICER_JWT_SECRET` | Required random signing key for officer access tokens; never commit it. |
 | `OFFICER_ACCESS_TOKEN_MINUTES` | JWT lifetime, 1–60 minutes. |
 | `OFFICER_LOGIN_MAX_ATTEMPTS`, `OFFICER_LOGIN_WINDOW_SECONDS` | In-process login throttling configuration. |
@@ -547,7 +666,7 @@ Required backend settings:
 | `OFFICER_ACCESS_TOKEN_MINUTES` | Optional integer from `1` to `60`. | Same validation. |
 | `OFFICER_LOGIN_MAX_ATTEMPTS`, `OFFICER_LOGIN_WINDOW_SECONDS` | Optional positive integers. | Same validation. |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Local Compose database settings; password must be explicitly configured. | Do not use the development Compose database as an external or election database. |
-| `VITE_API_URL` | Defaults to `http://localhost:8000` in Vite development mode. | Configure the API origin at build time; without it, the frontend uses same-origin API paths. |
+| `VITE_API_URL` | Defaults to `http://localhost:8000` in Vite development mode. | An explicit value must use loopback. Without it, the frontend uses same-origin API paths. |
 
 Generate a local database password with a URL-safe alphanumeric value, then put
 the same value in the ignored `.env` file's `POSTGRES_PASSWORD` and
@@ -601,7 +720,10 @@ Invoke-RestMethod http://localhost:8000/health/ready
 success only when the configured database answers a lightweight query; it
 returns a generic `503` when the dependency is unavailable. API responses
 include security headers, and request bodies are capped at 12 MiB. Individual
-iris image files remain capped at 10 MiB.
+iris image files are capped at 10 MiB. The API suppresses raw access-log paths
+and queries and returns generic validation and unexpected error messages.
+Keep external access logging, proxy logging and tracing free of request
+content as well.
 
 ### Release checks
 

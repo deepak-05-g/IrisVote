@@ -16,11 +16,9 @@ from tests.iris_fixtures import synthetic_iris_png
 def _register(client, voter_id: str) -> int:
     response = client.post(
         "/api/v1/registrations",
+        headers=auth_headers(client),
         json={
             "synthetic_voter_id": voter_id,
-            "full_name": "Synthetic Integration Voter",
-            "date_of_birth": "1990-04-12",
-            "address": "Synthetic integration test address",
         },
     )
     assert response.status_code == 201
@@ -30,6 +28,7 @@ def _register(client, voter_id: str) -> int:
 def _enroll(client, registration_id: int) -> dict:
     response = client.post(
         f"/api/v1/registrations/{registration_id}/iris-enrollments",
+        headers=auth_headers(client),
         data={"eye_side": "left"},
         files={"file": ("synthetic-eye.png", synthetic_iris_png(), "image/png")},
     )
@@ -63,6 +62,7 @@ def test_registration_enrollment_matching_review_and_deletion_workflow(api_clien
     decision = {
         "status": "UNDER_REVIEW",
         "expected_status": "PENDING_REVIEW",
+        "expected_revision": alert["revision"],
         "note": "Synthetic end-to-end investigation note.",
     }
     viewer_result = client.patch(
@@ -128,11 +128,9 @@ def test_registration_commit_failure_rolls_back_the_insert(api_client) -> None:
     try:
         response = client.post(
             "/api/v1/registrations",
+            headers=auth_headers(client),
             json={
                 "synthetic_voter_id": "IV-ROLL01",
-                "full_name": "Synthetic Rollback Voter",
-                "date_of_birth": "1990-04-12",
-                "address": "Synthetic rollback test address",
             },
         )
     finally:
@@ -156,6 +154,7 @@ def test_matching_database_failure_reports_saved_enrollment_without_alerts(
     monkeypatch.setattr(iris_enrollment_routes, "run_1n_matching", fail_matching)
     response = client.post(
         "/api/v1/registrations/1/iris-enrollments",
+        headers=auth_headers(client),
         data={"eye_side": "left"},
         files={"file": ("synthetic-eye.png", synthetic_iris_png(), "image/png")},
     )
@@ -196,7 +195,7 @@ def test_unhandled_database_errors_are_generic_and_do_not_leak_details(api_clien
 
     app.dependency_overrides[get_db] = failing_database
     try:
-        response = client.get("/api/v1/registrations")
+        response = client.get("/api/v1/registrations", headers=auth_headers(client))
     finally:
         app.dependency_overrides[get_db] = previous_database_override
 

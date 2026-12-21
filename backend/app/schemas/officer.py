@@ -52,6 +52,7 @@ class OfficerUpdateRequest(BaseModel):
 
     role: OfficerRole | None = None
     is_active: bool | None = None
+    expected_revision: int = Field(ge=0, strict=True)
 
 
 class OfficerResponse(BaseModel):
@@ -62,6 +63,7 @@ class OfficerResponse(BaseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    revision: int
 
 
 class OfficerTokenResponse(BaseModel):

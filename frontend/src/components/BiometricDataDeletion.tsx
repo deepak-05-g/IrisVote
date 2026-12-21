@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { FormEvent } from "react";
 
+import PageControls from "./PageControls";
+import { useRead, useRequestScope, useSessionView } from "../lib/workflow";
 import { Button } from "./ui/button";
 import {
   deleteIrisEnrollmentBiometricData,
@@ -13,22 +15,22 @@ import {
 
 type Props = {
   token: string;
+  view: Map<string, unknown>;
   onUnauthorized: () => void;
   onDeleted: (event: BiometricDeletionEvent) => void;
 };
 
 function messageFrom(error: unknown): string {
-  return error instanceof Error ? error.message : "Biometric data request failed.";
+  return error instanceof IrisEnrollmentError ? error.message : "Biometric data request failed.";
 }
 
 function formatDate(value: string): string {
   return new Date(value).toLocaleString();
 }
 
-export default function BiometricDataDeletion({ token, onUnauthorized, onDeleted }: Props) {
+export default function BiometricDataDeletion({ token, onUnauthorized, onDeleted, view }: Props) {
   const [enrollmentId, setEnrollmentId] = useState("");
   const [confirmation, setConfirmation] = useState("");
-  const [events, setEvents] = useState<BiometricDeletionEvent[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<BiometricDeletionEventDetail | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
@@ -36,45 +38,26 @@ export default function BiometricDataDeletion({ token, onUnauthorized, onDeleted
   const parsedEnrollmentId = Number(enrollmentId);
   const expectedConfirmation = `DELETE ${parsedEnrollmentId}`;
 
-  async function refreshEvents() {
-    const nextEvents = await listBiometricDeletionEvents(token, 50);
-    setEvents(nextEvents);
-  }
-
-  useEffect(() => {
-    let active = true;
-    async function loadEvents() {
-      try {
-        const nextEvents = await listBiometricDeletionEvents(token, 50);
-        if (active) setEvents(nextEvents);
-      } catch (requestError) {
-        if (!active) return;
-        if (requestError instanceof IrisEnrollmentError && requestError.status === 401) {
-          onUnauthorized();
-        } else {
-          setError(messageFrom(requestError));
-        }
-      }
-    }
-    void loadEvents();
-    return () => {
-      active = false;
-    };
-  }, [token, onUnauthorized]);
+  const requests = useRequestScope();
+  const [cursors, setCursors] = useSessionView(view, "deletion-audit", [] as number[]);
+  const audit = useRead(JSON.stringify(cursors), (signal) =>
+    listBiometricDeletionEvents(token, { before: cursors.at(-1), limit: 21, signal }), onUnauthorized);
+  const events = audit.data?.slice(0, 20) ?? [];
 
   async function showEvent(eventId: number) {
-    setIsLoading(true);
+    const request = requests.start("detail");
+    if (!request) return;
+    setSelectedEvent(null);
     setError("");
     try {
-      setSelectedEvent(await getBiometricDeletionEvent(token, eventId));
-    } catch (requestError) {
-      if (requestError instanceof IrisEnrollmentError && requestError.status === 401) {
-        onUnauthorized();
-      } else {
-        setError(messageFrom(requestError));
-      }
+      const detail = await getBiometricDeletionEvent(token, eventId, request.signal);
+      if (!request.signal.aborted) setSelectedEvent(detail);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      if (error instanceof IrisEnrollmentError && error.status === 401) onUnauthorized();
+      else setError(messageFrom(error));
     } finally {
-      setIsLoading(false);
+      requests.finish("detail", request);
     }
   }
 
@@ -95,6 +78,10 @@ export default function BiometricDataDeletion({ token, onUnauthorized, onDeleted
       return;
     }
 
+    const request = requests.start("delete", true);
+    if (!request) return;
+    requests.cancel("detail");
+    setSelectedEvent(null);
     setIsLoading(true);
     setError("");
     setMessage("");
@@ -103,7 +90,9 @@ export default function BiometricDataDeletion({ token, onUnauthorized, onDeleted
         token,
         parsedEnrollmentId,
         confirmation.trim(),
+        request.signal,
       );
+      if (request.signal.aborted) return;
       onDeleted(deleted);
       setEnrollmentId("");
       setConfirmation("");
@@ -112,24 +101,19 @@ export default function BiometricDataDeletion({ token, onUnauthorized, onDeleted
         `#${deleted.registration_reference} remains. Removed ${deleted.affected_alert_count} ` +
         `alert(s); preserved ${deleted.preserved_review_count} review record(s) in the audit archive.`,
       );
-      let historyRefreshError = "";
-      try {
-        await refreshEvents();
-      } catch (refreshError) {
-        historyRefreshError = messageFrom(refreshError);
-      }
+      setCursors([]);
+      audit.reload();
       await showEvent(deleted.id);
-      if (historyRefreshError) {
-        setError(`Deletion succeeded, but the audit list could not be refreshed: ${historyRefreshError}`);
-      }
     } catch (requestError) {
+      if (request.signal.aborted) return;
+      audit.reload();
       if (requestError instanceof IrisEnrollmentError && requestError.status === 401) {
         onUnauthorized();
       } else {
         setError(messageFrom(requestError));
       }
     } finally {
-      setIsLoading(false);
+      if (requests.finish("delete", request)) setIsLoading(false);
     }
   }
 
@@ -191,7 +175,7 @@ export default function BiometricDataDeletion({ token, onUnauthorized, onDeleted
 
       <div className="biometric-deletion-history" aria-busy={isLoading}>
         <h3>Deletion audit history</h3>
-        {events.length === 0 ? (
+        {audit.error ? <p role="alert">{audit.error.message} <Button type="button" onClick={audit.reload}>Reload deletion history</Button></p> : audit.pending ? <p role="status">Loading deletion history…</p> : events.length === 0 ? (
           <p className="dashboard-empty" role="status">No biometric data deletions have been recorded.</p>
         ) : (
           <ul>
@@ -212,6 +196,9 @@ export default function BiometricDataDeletion({ token, onUnauthorized, onDeleted
             ))}
           </ul>
         )}
+        {!audit.pending && !audit.error && <PageControls label="Deletion audit pages" cursors={cursors}
+          next={!isLoading && (audit.data?.length ?? 0) > 20 ? events.at(-1)?.id : undefined}
+          onChange={(next) => { if (!isLoading) { requests.cancel("detail"); setSelectedEvent(null); setCursors(next); } }} />}
       </div>
 
       {selectedEvent && (

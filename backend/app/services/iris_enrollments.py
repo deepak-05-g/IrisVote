@@ -5,7 +5,13 @@ from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.iris_engine.processing import ALGORITHM_VERSION, IrisProcessingError, process_iris_image
+from app.iris_engine.processing import (
+    ALGORITHM_VERSION,
+    TEMPLATE_FORMAT_VERSION,
+    IrisProcessingError,
+    decode_image,
+    process_decoded_iris_image,
+)
 from app.models.iris_enrollment import IrisEnrollment
 from app.models.registration import Registration
 
@@ -53,21 +59,26 @@ def enroll_iris_image(
         subject_reference=subject_reference,
         status="PROCESSING",
         algorithm_version=ALGORITHM_VERSION,
+        template_format_version=TEMPLATE_FORMAT_VERSION,
     )
-    db.add(enrollment)
+    gray = decode_image(image_bytes)
     try:
-        processed = process_iris_image(image_bytes)
+        db.add(enrollment)
+        processed = process_decoded_iris_image(gray)
         enrollment.template_ciphertext = cipher.encrypt(processed.template)
         enrollment.mask_ciphertext = cipher.encrypt(processed.mask)
         enrollment.template_width = processed.width
         enrollment.template_height = processed.height
+        enrollment.algorithm_version = processed.algorithm_version
+        enrollment.template_format_version = processed.template_format_version
         enrollment.quality_json = json.dumps(processed.quality, separators=(",", ":"))
         enrollment.status = "PROCESSED"
     except IrisProcessingError as error:
         enrollment.status = "FAILED"
         enrollment.failure_code = error.code
-    db.commit()
-    db.refresh(enrollment)
+    finally:
+        gray.fill(0)
+    db.flush()
     return enrollment
 
 

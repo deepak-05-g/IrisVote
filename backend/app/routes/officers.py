@@ -3,7 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.auth import AdminOfficer
+from app.auth import AdminOfficer, lock_officer_write
 from app.database.session import get_db
 from app.models.officer import Officer, OfficerAuditEvent
 from app.schemas.officer import (
@@ -26,6 +26,7 @@ def _officer_response(officer: Officer) -> dict:
         "is_active": officer.is_active,
         "created_at": officer.created_at,
         "updated_at": officer.updated_at,
+        "revision": officer.token_version,
     }
 
 
@@ -57,11 +58,14 @@ def list_officer_audit_events(
     _admin: AdminOfficer,
     limit: int = Query(default=100, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    before_id: int | None = Query(default=None, ge=1, le=2147483647),
     db: Session = Depends(get_db),
 ) -> list[dict]:
+    query = select(OfficerAuditEvent)
+    if before_id is not None:
+        query = query.where(OfficerAuditEvent.id < before_id)
     events = db.scalars(
-        select(OfficerAuditEvent)
-        .order_by(OfficerAuditEvent.created_at.desc(), OfficerAuditEvent.id.desc())
+        query.order_by(OfficerAuditEvent.id.desc())
         .offset(offset)
         .limit(limit)
     ).all()
@@ -74,6 +78,7 @@ def create_officer(
     actor: AdminOfficer,
     db: Session = Depends(get_db),
 ) -> dict:
+    lock_officer_write(db, actor)
     officer = Officer(
         full_name=payload.full_name,
         username=payload.username,
@@ -93,8 +98,8 @@ def create_officer(
                 new_is_active=officer.is_active,
             )
         )
+        response = _officer_response(officer)
         db.commit()
-        db.refresh(officer)
     except IntegrityError:
         db.rollback()
         raise HTTPException(
@@ -107,7 +112,7 @@ def create_officer(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Officer account could not be created.",
         ) from None
-    return _officer_response(officer)
+    return response
 
 
 @router.patch("/{officer_id}", response_model=OfficerResponse)
@@ -117,7 +122,7 @@ def update_officer(
     actor: AdminOfficer,
     db: Session = Depends(get_db),
 ) -> dict:
-    changes = payload.model_fields_set
+    changes = payload.model_fields_set - {"expected_revision"}
     if not changes:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -131,6 +136,7 @@ def update_officer(
             detail="Role and account status cannot be null.",
         )
 
+    lock_officer_write(db, actor)
     locked_officers = db.scalars(
         select(Officer).order_by(Officer.id).with_for_update()
     ).all()
@@ -140,6 +146,8 @@ def update_officer(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Officer account was not found.",
         )
+    if target.token_version != payload.expected_revision:
+        raise HTTPException(status_code=409, detail="This account changed. Reload the account list before editing.")
 
     next_role = payload.role if "role" in changes else target.role
     next_is_active = payload.is_active if "is_active" in changes else target.is_active
@@ -199,12 +207,14 @@ def update_officer(
         )
     target.token_version += 1
     try:
-        db.commit()
+        db.flush()
         db.refresh(target)
+        response = _officer_response(target)
+        db.commit()
     except SQLAlchemyError:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Officer account changes could not be saved.",
         ) from None
-    return _officer_response(target)
+    return response

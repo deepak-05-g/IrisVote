@@ -1,35 +1,39 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import type { FormEvent } from "react";
 
+import LocalLink from "../components/LocalLink";
+import { OfficerAccess } from "../components/OfficerAccess";
+import type { OfficerWorkspaceSession } from "../components/OfficerAccess";
 import { Button } from "../components/ui/button";
 import BiometricDataDeletion from "../components/BiometricDataDeletion";
 import OfficerManagement from "../components/OfficerManagement";
+import PageControls from "../components/PageControls";
+import { useRead, useRequestScope, useSessionView } from "../lib/workflow";
 import {
   IrisEnrollmentError,
-  loginOfficer,
-  logoutOfficer,
   getDuplicateAlert,
+  getIrisMatchingStatus,
   getOfficerDashboardSummary,
   listDuplicateAlerts,
+  reloadConflictingAlert,
+  REVIEW_HISTORY_PAGE_SIZE,
   REVIEW_STATUS_OPTIONS,
   REVIEW_STATUS_TRANSITIONS,
   runIrisMatching,
   updateDuplicateAlert,
   type AlertSort,
   type BiometricDeletionEvent,
-  type DuplicateAlert,
   type DuplicateAlertDetail,
-  type Officer,
   type OfficerDashboardSummary,
   type ReviewStatus,
 } from "../lib/api";
 
 type StatusFilter = ReviewStatus | "ALL";
 const MIN_REVIEW_NOTE_LENGTH = 10;
-const ALERT_PAGE_SIZE = 100;
+const ALERT_PAGE_SIZE = 20;
 
 function getErrorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error ? error.message : fallback;
+  return error instanceof IrisEnrollmentError ? error.message : fallback;
 }
 
 function formatStatus(status: string): string {
@@ -70,18 +74,26 @@ function summaryCards(summary: OfficerDashboardSummary) {
   ];
 }
 
-export default function DuplicateReview() {
-  const [loginUsername, setLoginUsername] = useState("");
-  const [loginPassword, setLoginPassword] = useState("");
-  const [accessToken, setAccessToken] = useState("");
-  const [accessTokenExpiresAt, setAccessTokenExpiresAt] = useState("");
-  const [officer, setOfficer] = useState<Officer | null>(null);
-  const [summary, setSummary] = useState<OfficerDashboardSummary | null>(null);
-  const [alerts, setAlerts] = useState<DuplicateAlert[]>([]);
-  const [hasMoreAlerts, setHasMoreAlerts] = useState(false);
+function DashboardWorkspace({ access_token: accessToken, officer, onUnauthorized, view }: OfficerWorkspaceSession) {
+  const [{ statusFilter, sortBy, cursors }, setQueue] = useSessionView(view, "queue", {
+    statusFilter: "ALL" as StatusFilter, sortBy: "newest" as AlertSort, cursors: [] as number[],
+  });
+  const filter = statusFilter === "ALL" ? undefined : statusFilter;
+  const before = cursors.at(-1);
+  const queue = useRead(JSON.stringify([statusFilter, sortBy, before]), (signal) =>
+    listDuplicateAlerts(accessToken, filter, sortBy, { before, limit: ALERT_PAGE_SIZE + 1, signal }), onUnauthorized);
+  const overview = useRead("overview", (signal) => getOfficerDashboardSummary(accessToken, signal), onUnauthorized);
+  const summary = overview.data ?? null;
+  const alerts = queue.data?.slice(0, ALERT_PAGE_SIZE) ?? [];
+  const nextAlert = (queue.data?.length ?? 0) > ALERT_PAGE_SIZE ? alerts.at(-1)?.id : undefined;
+
   const [selected, setSelected] = useState<DuplicateAlertDetail | null>(null);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
-  const [sortBy, setSortBy] = useState<AlertSort>("newest");
+  const [historyCursors, setHistoryCursors] = useState<number[]>([]);
+  const historyBefore = historyCursors.at(-1);
+  const alertHistory = useRead(selected && historyBefore ? `${selected.id}/${historyBefore}` : null,
+    (signal) => getDuplicateAlert(accessToken, selected!.id, signal, historyBefore), onUnauthorized);
+  const historyRows = historyBefore ? alertHistory.data?.review_history : selected?.review_history;
+  const reviewHistory = historyRows?.slice(-REVIEW_HISTORY_PAGE_SIZE) ?? [];
   const [decision, setDecision] = useState<ReviewStatus>("UNDER_REVIEW");
   const [note, setNote] = useState("");
   const [enrollmentId, setEnrollmentId] = useState("");
@@ -90,207 +102,127 @@ export default function DuplicateReview() {
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [isDetailLoading, setIsDetailLoading] = useState(false);
+  const requests = useRequestScope();
 
-  const expireSession = useCallback(() => {
-    setAccessToken("");
-    setAccessTokenExpiresAt("");
-    setOfficer(null);
-    setSummary(null);
-    setAlerts([]);
-    setHasMoreAlerts(false);
-    setSelected(null);
-    setNote("");
-    setError("");
-    setMessage("");
-    setMatchMessage("");
-  }, []);
-
-  const handleRequestError = useCallback((requestError: unknown, fallback: string) => {
-    if (requestError instanceof IrisEnrollmentError && requestError.status === 401) {
-      expireSession();
-      setError("Your officer session expired or was revoked. Please sign in again.");
-    } else {
-      setError(getErrorMessage(requestError, fallback));
-    }
-  }, [expireSession]);
-
-  const handleUnauthorized = useCallback(() => {
-    expireSession();
-    setError("Your officer session expired or was revoked. Please sign in again.");
-  }, [expireSession]);
-
-  useEffect(() => {
-    if (!accessToken || !accessTokenExpiresAt) return undefined;
-    const expiresIn = new Date(accessTokenExpiresAt).getTime() - Date.now();
-    const timeout = window.setTimeout(handleUnauthorized, Math.max(0, expiresIn));
-    return () => window.clearTimeout(timeout);
-  }, [accessToken, accessTokenExpiresAt, handleUnauthorized]);
-
-  async function loadDashboard(
-    token: string,
-    filter: StatusFilter,
-    sort: AlertSort,
-  ): Promise<boolean> {
-    setIsLoading(true);
-    setError("");
-    try {
-      const selectedStatus = filter === "ALL" ? undefined : filter;
-      const [nextSummary, nextAlerts] = await Promise.all([
-        getOfficerDashboardSummary(token),
-        listDuplicateAlerts(token, selectedStatus, sort, ALERT_PAGE_SIZE),
-      ]);
-      setSummary(nextSummary);
-      setAlerts(nextAlerts);
-      setHasMoreAlerts(nextAlerts.length === ALERT_PAGE_SIZE);
-      return true;
-    } catch (requestError) {
-      handleRequestError(requestError, "The officer dashboard could not be loaded.");
-      return false;
-    } finally {
-      setIsLoading(false);
-    }
+  function handleRequestError(requestError: unknown, fallback: string) {
+    if (requestError instanceof IrisEnrollmentError && requestError.status === 401) onUnauthorized();
+    else setError(getErrorMessage(requestError, fallback));
   }
 
-  async function connect(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!loginUsername.trim() || !loginPassword) return;
-    setIsLoading(true);
-    setMessage("");
+  function refreshDashboard() {
+    overview.reload();
+    queue.reload();
+  }
+
+  function changeQueue(next: { statusFilter: StatusFilter; sortBy: AlertSort; cursors: number[] }) {
+    requests.cancel("detail");
+    setIsDetailLoading(false);
+    setSelected(null);
+    setHistoryCursors([]);
+    setNote("");
     setError("");
-    try {
-      const session = await loginOfficer(loginUsername.trim(), loginPassword);
-      if (await loadDashboard(session.access_token, statusFilter, sortBy)) {
-        setAccessToken(session.access_token);
-        setAccessTokenExpiresAt(session.expires_at);
-        setOfficer(session.officer);
-        setLoginPassword("");
-        setMessage(`Welcome, ${session.officer.full_name}. Dashboard records are current.`);
-      }
-    } catch (requestError) {
-      setError(getErrorMessage(requestError, "Sign in could not be completed."));
-    } finally {
-      setIsLoading(false);
-    }
+    setQueue(next);
   }
 
   async function openAlert(alertId: number) {
-    if (!accessToken) return;
+    const request = requests.start("detail");
+    if (!request) return;
+    setSelected(null);
+    setHistoryCursors([]);
+    setNote("");
     setIsDetailLoading(true);
     setError("");
     setMessage("");
     try {
-      const detail = await getDuplicateAlert(accessToken, alertId);
+      const detail = await getDuplicateAlert(accessToken, alertId, request.signal);
+      if (request.signal.aborted) return;
       setSelected(detail);
       setDecision(detail.status);
-      setNote("");
     } catch (requestError) {
-      handleRequestError(requestError, "Could not load alert details.");
+      if (!request.signal.aborted) handleRequestError(requestError, "Could not load alert details.");
     } finally {
-      setIsDetailLoading(false);
+      if (requests.finish("detail", request)) setIsDetailLoading(false);
     }
   }
 
   async function saveReview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected || !accessToken || note.trim().length < MIN_REVIEW_NOTE_LENGTH) return;
-    if (
-      decision !== selected.status
-      && !window.confirm(
-        `Record "${formatStatus(decision)}" for alert #${selected.id}? ` +
-        "This decision will be audited and will not change the registration.",
-      )
-    ) {
-      return;
-    }
-
+    if (!selected || selected.superseded_at || isLoading || note.trim().length < MIN_REVIEW_NOTE_LENGTH) return;
+    if (decision !== selected.status && !window.confirm(`Record "${formatStatus(decision)}" for alert #${selected.id}?`)) return;
+    const request = requests.start("mutation", true);
+    if (!request) return;
     setIsLoading(true);
     setError("");
     setMessage("");
     try {
-      const updated = await updateDuplicateAlert(
-        accessToken,
-        selected.id,
-        decision,
-        note.trim(),
-        selected.status,
-      );
+      const updated = await updateDuplicateAlert(accessToken, selected.id, decision, note.trim(), selected.status, selected.revision, request.signal);
+      if (request.signal.aborted) return;
       setSelected(updated);
+      setHistoryCursors([]);
+      setDecision(updated.status);
       setNote("");
-      await loadDashboard(accessToken, statusFilter, sortBy);
+      refreshDashboard();
       setMessage("Review decision and audit entry saved. No registration was changed.");
     } catch (requestError) {
-      handleRequestError(requestError, "Review decision could not be saved.");
+      if (request.signal.aborted) return;
+      if (requestError instanceof IrisEnrollmentError && [404, 409].includes(requestError.status ?? 0)) {
+        try {
+          const latest = await reloadConflictingAlert(accessToken, selected.id, request.signal);
+          if (request.signal.aborted) return;
+          setSelected(latest);
+          setHistoryCursors([]);
+          if (latest) setDecision(latest.status);
+          refreshDashboard();
+          setError(!latest ? "This alert is no longer available. The queue was refreshed."
+            : latest.superseded_at ? "This comparison was superseded. Open the current alert to review the new evidence."
+              : "This alert changed. Check the refreshed evidence before submitting your note again.");
+        } catch (reloadError) {
+          if (request.signal.aborted) return;
+          setSelected(null);
+          handleRequestError(reloadError, "Could not reload the alert.");
+        }
+      } else {
+        handleRequestError(requestError, "Review decision could not be saved.");
+      }
     } finally {
-      setIsLoading(false);
+      if (requests.finish("mutation", request)) setIsLoading(false);
     }
   }
 
   async function retryMatching(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    await loadMatching(true);
+  }
+
+  async function loadMatching(retry: boolean) {
     const id = Number(enrollmentId);
-    if (!accessToken || !Number.isInteger(id) || id < 1) return;
+    if (!Number.isSafeInteger(id) || id < 1 || isLoading) return;
+    const request = requests.start("mutation", true);
+    if (!request) return;
+    if (retry) {
+      requests.cancel("detail");
+      setIsDetailLoading(false);
+      setSelected(null);
+    }
     setIsLoading(true);
     setError("");
     setMatchMessage("");
     try {
-      const result = await runIrisMatching(accessToken, id);
-      setMatchMessage(
-        `${result.matching_status}: ${result.comparison_count} template comparison(s); ` +
-        `${result.potential_match_count} potential candidate registration(s).`,
-      );
-      await loadDashboard(accessToken, statusFilter, sortBy);
+      const result = retry ? await runIrisMatching(accessToken, id, request.signal)
+        : await getIrisMatchingStatus(accessToken, id, request.signal);
+      if (request.signal.aborted) return;
+      if (retry) refreshDashboard();
+      if (result.matching_status === "MATCHING_FAILED") {
+        setError(result.matching_failure_code === "GALLERY_LIMIT"
+          ? "Matching could not complete because the local gallery exceeds its limit."
+          : "Matching could not be completed for this enrollment. Check the enrollment and retry if appropriate.");
+        return;
+      }
+      setMatchMessage(`${formatStatus(result.matching_status)}. ${result.comparison_count} template comparison(s); ${result.potential_match_count} potential candidate registration(s).`);
     } catch (requestError) {
-      handleRequestError(requestError, "Matching could not be run.");
+      if (!request.signal.aborted) handleRequestError(requestError, "Matching could not be run.");
     } finally {
-      setIsLoading(false);
-    }
-  }
-
-  async function loadMoreAlerts() {
-    if (!accessToken || isLoading) return;
-    setIsLoading(true);
-    setError("");
-    try {
-      const selectedStatus = statusFilter === "ALL" ? undefined : statusFilter;
-      const nextAlerts = await listDuplicateAlerts(
-        accessToken,
-        selectedStatus,
-        sortBy,
-        ALERT_PAGE_SIZE,
-        alerts.length,
-      );
-      setAlerts((current) => [...current, ...nextAlerts]);
-      setHasMoreAlerts(nextAlerts.length === ALERT_PAGE_SIZE);
-    } catch (requestError) {
-      handleRequestError(requestError, "More alerts could not be loaded.");
-    } finally {
-      setIsLoading(false);
-    }
-  }
-
-  async function changeStatusFilter(value: StatusFilter) {
-    setStatusFilter(value);
-    if (accessToken) await loadDashboard(accessToken, value, sortBy);
-  }
-
-  async function changeSort(value: AlertSort) {
-    setSortBy(value);
-    if (accessToken) await loadDashboard(accessToken, statusFilter, value);
-  }
-
-  async function disconnect() {
-    let revocationFailed = false;
-    try {
-      await logoutOfficer(accessToken);
-    } catch {
-      revocationFailed = true;
-    } finally {
-      expireSession();
-    }
-    if (revocationFailed) {
-      setError("Signed out on this device, but server revocation could not be confirmed. The token expires shortly.");
-    } else {
-      setMessage("Signed out and revoked the access token.");
+      if (requests.finish("mutation", request)) setIsLoading(false);
     }
   }
 
@@ -298,64 +230,15 @@ export default function DuplicateReview() {
     && summary.total_registrations === 0
     && summary.total_iris_enrollments === 0
     && summary.total_duplicate_alerts === 0;
-  const canReview = officer?.role === "ADMIN" || officer?.role === "REVIEWER";
+  const canReview = officer.role === "ADMIN" || officer.role === "REVIEWER";
 
   return (
-    <main className="registration-shell officer-dashboard">
-      <a className="back-link" href="/">← Back to IrisVote</a>
-      <header className="registration-heading">
-        <p className="eyebrow">Stage 6 · Secure officer workspace</p>
-        <h1>Officer investigation dashboard.</h1>
-        <p>
-          Review persisted potential duplicate alerts and their source records.
-          A biometric similarity signal is not proof of identity or fraud and
-          never automatically changes a registration.
-        </p>
-      </header>
-
-      {officer && accessToken && (
-        <div className="officer-session">
-          <p>Signed in as <strong>{officer.full_name}</strong> · {officer.role}</p>
-          <Button type="button" disabled={isLoading} onClick={() => void disconnect()}>
-            Sign out
-          </Button>
-        </div>
-      )}
-      {!accessToken && (
-        <form className="officer-login-form" onSubmit={(event) => void connect(event)}>
-          <p className="eyebrow">Officer sign in</p>
-          <label htmlFor="officer-login-username">Username or email
-            <input
-              id="officer-login-username"
-              type="text"
-              autoComplete="username"
-              value={loginUsername}
-              onChange={(event) => setLoginUsername(event.target.value)}
-              maxLength={120}
-              required
-            />
-          </label>
-          <label htmlFor="officer-login-password">Password
-            <input
-              id="officer-login-password"
-              type="password"
-              autoComplete="current-password"
-              value={loginPassword}
-              onChange={(event) => setLoginPassword(event.target.value)}
-              maxLength={128}
-              required
-            />
-          </label>
-          <Button type="submit" disabled={isLoading || !loginUsername.trim() || !loginPassword}>
-            {isLoading ? "Signing in…" : "Sign in"}
-          </Button>
-          <small>Access tokens are short-lived and held in memory only. Reloading this page signs you out.</small>
-        </form>
-      )}
-
+    <>
       {error && <p className="form-message error" role="alert">{error}</p>}
       {message && <p className="form-message success" role="status">{message}</p>}
 
+      {overview.pending && <p role="status">Loading overview…</p>}
+      {overview.error && <p role="alert">{overview.error.message} <Button type="button" onClick={overview.reload}>Reload overview</Button></p>}
       {accessToken && summary && (
         <section className="dashboard-summary" aria-labelledby="summary-title" aria-busy={isLoading}>
           <div className="dashboard-section-heading">
@@ -398,6 +281,7 @@ export default function DuplicateReview() {
               <Button type="submit" disabled={isLoading || !enrollmentId}>
                 {isLoading ? "Working…" : "Run matching retry"}
               </Button>
+              <Button type="button" disabled={isLoading || !enrollmentId} onClick={() => void loadMatching(false)}>Check matching status</Button>
             </form>
           )}
           {matchMessage && <p className="form-message success" role="status">{matchMessage}</p>}
@@ -415,7 +299,7 @@ export default function DuplicateReview() {
                   <select
                     id="alert-status-filter"
                     value={statusFilter}
-                    onChange={(event) => void changeStatusFilter(event.target.value as StatusFilter)}
+                    onChange={(event) => changeQueue({ statusFilter: event.target.value as StatusFilter, sortBy, cursors: [] })}
                     disabled={isLoading}
                   >
                     <option value="ALL">All statuses</option>
@@ -428,7 +312,7 @@ export default function DuplicateReview() {
                   <select
                     id="alert-sort"
                     value={sortBy}
-                    onChange={(event) => void changeSort(event.target.value as AlertSort)}
+                    onChange={(event) => changeQueue({ statusFilter, sortBy: event.target.value as AlertSort, cursors: [] })}
                     disabled={isLoading}
                   >
                     <option value="newest">Newest first</option>
@@ -436,7 +320,9 @@ export default function DuplicateReview() {
                   </select>
                 </label>
               </div>
-              {alerts.length === 0 ? (
+              {queue.pending ? <p role="status">Loading alerts…</p> : queue.error ? (
+                <p className="form-message error" role="alert">{queue.error.message} <Button type="button" onClick={() => { if (queue.error?.status === 409) changeQueue({ statusFilter, sortBy, cursors: [] }); else queue.reload(); }}>Reload alerts</Button></p>
+              ) : alerts.length === 0 ? (
                 <p className="dashboard-empty" role="status">
                   {statusFilter === "ALL"
                     ? "No persisted duplicate alerts are available for review."
@@ -452,10 +338,10 @@ export default function DuplicateReview() {
                           className={`review-alert${selected?.id === alert.id ? " selected" : ""}`}
                           type="button"
                           aria-pressed={selected?.id === alert.id}
-                          disabled={isLoading || isDetailLoading}
+                          disabled={isLoading}
                           onClick={() => void openAlert(alert.id)}
                         >
-                          <strong>Potential duplicate — requires officer investigation</strong>
+                          <strong>{alert.superseded_at ? "Superseded comparison" : "Potential duplicate — requires officer investigation"}</strong>
                           <span>Alert #{alert.id} · Registration #{alert.query_registration.id} ↔ #{alert.candidate_registration_id}</span>
                           <span>
                             {alert.query_registration.synthetic_voter_id} ↔ {alert.candidate_registration.synthetic_voter_id}
@@ -470,11 +356,8 @@ export default function DuplicateReview() {
                   </ul>
                 </>
               )}
-              {hasMoreAlerts && (
-                <Button type="button" disabled={isLoading} onClick={() => void loadMoreAlerts()}>
-                  {isLoading ? "Loading…" : "Load more alerts"}
-                </Button>
-              )}
+              {!queue.pending && !queue.error && <PageControls label="Alert pages" cursors={cursors} next={isLoading ? undefined : nextAlert}
+                onChange={(next) => { if (!isLoading) changeQueue({ statusFilter, sortBy, cursors: next }); }} />}
             </section>
 
             <section className="review-detail" aria-labelledby="detail-title">
@@ -527,11 +410,14 @@ export default function DuplicateReview() {
                       <div><dt>Valid bits</dt><dd>{selected.valid_bits.toLocaleString()}</dd></div>
                       <div><dt>Angular shift</dt><dd>{selected.angular_shift}</dd></div>
                       <div><dt>Matching algorithm/version</dt><dd>{selected.algorithm_version}</dd></div>
+                      <div><dt>Template format version</dt><dd>{selected.template_format_version}</dd></div>
                     </dl>
                     <p>Lower distance means more similar for this algorithm; it is not a confidence score or proof of identity.</p>
                   </div>
 
-                  {canReview ? (
+                  {selected.superseded_at ? (
+                    <p className="dashboard-empty">This comparison was superseded. Its prior decisions remain in the history below.</p>
+                  ) : canReview ? (
                     <form className="dashboard-review-form" onSubmit={(event) => void saveReview(event)}>
                       <h3>Record investigation action</h3>
                       <label htmlFor="review-status">Review action
@@ -560,7 +446,7 @@ export default function DuplicateReview() {
                       <Button type="submit" disabled={isLoading || note.trim().length < MIN_REVIEW_NOTE_LENGTH}>
                         {actionLabel(decision, selected.status)}
                       </Button>
-                      <small>Changes are audited. No review action changes a registration.</small>
+                      <small>Keep notes about the synthetic review. Changes are audited and leave the registration status intact.</small>
                     </form>
                   ) : (
                     <p className="dashboard-empty" role="status">
@@ -570,11 +456,13 @@ export default function DuplicateReview() {
 
                   <div className="review-history" aria-labelledby="audit-title">
                     <h3 id="audit-title">Review history</h3>
-                    {selected.review_history.length === 0 ? (
+                    {alertHistory.pending ? <p role="status">Loading review history…</p> : alertHistory.error ? (
+                      <p role="alert">{alertHistory.error.message} <Button type="button" onClick={alertHistory.reload}>Reload review history</Button></p>
+                    ) : reviewHistory.length === 0 ? (
                       <p>No review actions recorded yet.</p>
                     ) : (
                       <ol>
-                        {selected.review_history.map((event) => (
+                        {reviewHistory.map((event) => (
                           <li key={event.id}>
                             <strong>Decision: {formatStatus(event.decision)}</strong>
                             <span>{formatStatus(event.previous_status)} → {formatStatus(event.new_status)}</span>
@@ -586,6 +474,9 @@ export default function DuplicateReview() {
                         ))}
                       </ol>
                     )}
+                    {!alertHistory.pending && !alertHistory.error && <PageControls label="Review history pages"
+                      cursors={historyCursors} next={(historyRows?.length ?? 0) > REVIEW_HISTORY_PAGE_SIZE ? reviewHistory[0]?.id : undefined}
+                      onChange={setHistoryCursors} />}
                   </div>
                 </>
               )}
@@ -593,16 +484,18 @@ export default function DuplicateReview() {
           </div>
         </>
       )}
-      {accessToken && officer?.role === "ADMIN" && (
+      {officer.role === "ADMIN" && (
         <>
           <OfficerManagement
             token={accessToken}
             currentOfficer={officer}
-            onUnauthorized={handleUnauthorized}
+            view={view}
+            onUnauthorized={onUnauthorized}
           />
           <BiometricDataDeletion
             token={accessToken}
-            onUnauthorized={handleUnauthorized}
+            view={view}
+            onUnauthorized={onUnauthorized}
             onDeleted={(deletion: BiometricDeletionEvent) => {
               const deletedEnrollmentId = deletion.enrollment_reference;
               if (
@@ -614,11 +507,31 @@ export default function DuplicateReview() {
               ) {
                 setSelected(null);
               }
-              void loadDashboard(accessToken, statusFilter, sortBy);
+              requests.cancel("detail");
+              setIsDetailLoading(false);
+              refreshDashboard();
             }}
           />
         </>
       )}
+    </>
+  );
+}
+
+export default function DuplicateReview() {
+  return (
+    <main className="registration-shell officer-dashboard">
+      <LocalLink className="back-link" href="/">← Back to IrisVote</LocalLink>
+      <header className="registration-heading">
+        <p className="eyebrow">Stage 6 · Secure officer workspace</p>
+        <h1>Officer investigation dashboard.</h1>
+        <p>
+          Review persisted potential duplicate alerts and their source records.
+          A biometric similarity signal is not proof of identity or fraud and
+          never automatically changes a registration.
+        </p>
+      </header>
+      <OfficerAccess>{(session) => <DashboardWorkspace {...session} />}</OfficerAccess>
     </main>
   );
 }

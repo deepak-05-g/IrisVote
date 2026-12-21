@@ -1,4 +1,6 @@
-@import url("https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap");
+@font-face { font-family: "Manrope"; src: url("./assets/fonts/manrope-latin-wght-normal.woff2") format("woff2"); font-style: normal; font-weight: 400 800; font-display: swap; }
+@font-face { font-family: "DM Mono"; src: url("./assets/fonts/dm-mono-latin-400-normal.woff2") format("woff2"); font-style: normal; font-weight: 400; font-display: swap; }
+@font-face { font-family: "DM Mono"; src: url("./assets/fonts/dm-mono-latin-500-normal.woff2") format("woff2"); font-style: normal; font-weight: 500; font-display: swap; }
 
 :root { color: #17231e; background: #f3f5ef; font-family: "Manrope", sans-serif; font-synthesis: none; }
 * { box-sizing: border-box; }
@@ -17,6 +19,10 @@ a { color: inherit; text-decoration: none; }
 h1 { font-size: clamp(48px, 7vw, 88px); letter-spacing: -.08em; line-height: .96; margin: 0; max-width: 680px; }
 .hero-description { color: #65706a; font-size: 16px; line-height: 1.7; margin: 30px 0; max-width: 520px; }
 .hero-actions { align-items: center; display: flex; gap: 25px; }
+.hero-button { color: #fff; }
+.iris-upload-panel > label { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.iris-upload-panel > label input { min-width: 0; max-width: 100%; padding: 0.35rem; }
+:focus-visible { outline: 2px solid #2f4d3e; outline-offset: 3px; }
 .text-link { font-size: 13px; font-weight: 700; }
 .iris-card { background: #183229; border-radius: 3px; color: #e6f0dc; min-height: 330px; overflow: hidden; padding: 30px; position: relative; }
 .iris-glow { background: radial-gradient(circle, #c9ef5f 0, #90c659 12%, #274a3c 43%, transparent 65%); border-radius: 50%; height: 450px; left: 3%; opacity: .9; position: absolute; top: -25%; width: 450px; }
@@ -98,7 +104,7 @@ footer { border-top: 1px solid #dfe4db; color: #89918a; display: flex; font-fami
 .dashboard-summary-card strong { font-family: "DM Mono", monospace; font-size: 27px; }
 .dashboard-empty { background: #f8faf5; color: #69756e; line-height: 1.6; margin: 14px 0; padding: 16px; }
 .dashboard-result-count { color: #69756e; font-size: 11px; }
-.dashboard-filters { display: grid; gap: 12px; grid-template-columns: 1fr; margin: 14px 0; }
+.dashboard-filters { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); margin: 14px 0; }
 .dashboard-filters label, .dashboard-review-form label { color: #526059; display: flex; flex-direction: column; font-size: 12px; font-weight: 700; gap: 8px; }
 .dashboard-filters select, .dashboard-review-form select, .dashboard-review-form textarea { background: #f8faf5; border: 1px solid #d6ded2; color: #17231e; font: inherit; padding: 11px; }
 .dashboard-filters select:focus, .dashboard-review-form select:focus, .dashboard-review-form textarea:focus { border-color: #71803c; box-shadow: 0 0 0 2px #d7ec63; outline: none; }
@@ -140,7 +146,11 @@ footer { border-top: 1px solid #dfe4db; color: #89918a; display: flex; font-fami
 .officer-audit-list > ol > li { align-items: start; grid-template-columns: 1fr 1.5fr auto; }
 @media (max-width: 650px) { .registration-shell { padding: 28px 24px 60px; } .registration-heading { margin: 60px 0 32px; } .registration-form { grid-template-columns: 1fr; padding: 22px; } .full-width, .form-message, .form-actions { grid-column: auto; } .form-actions { align-items: flex-start; flex-direction: column; } }
 @media (max-width: 650px) { .iris-enrollment-form { grid-template-columns: 1fr; padding: 22px; } .iris-enrollment-form .full-width { grid-column: auto; } }
-@media (max-width: 760px) { .review-layout { grid-template-columns: 1fr; padding: 18px; } }
+@media (max-width: 760px) {
+  .review-layout { grid-template-columns: minmax(0, 1fr); padding: 18px; }
+  .dashboard-filters label { min-width: 0; }
+  .dashboard-filters select, .dashboard-review-form select, .review-matcher input { min-width: 0; max-width: 100%; }
+}
 @media (max-width: 760px) { .dashboard-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dashboard-comparison { grid-template-columns: 1fr; } }
 @media (max-width: 420px) { .dashboard-summary-grid { grid-template-columns: 1fr; } .dashboard-record dl div, .dashboard-match-metadata dl div { grid-template-columns: 1fr; gap: 3px; } }
 @media (max-width: 650px) { .officer-create-form { grid-template-columns: 1fr; padding: 18px; } .officer-create-form h3 { grid-column: auto; } .officer-account-list > ul > li, .officer-audit-list > ol > li { align-items: stretch; grid-template-columns: 1fr; } .officer-session { align-items: flex-start; flex-direction: column; gap: 10px; } }

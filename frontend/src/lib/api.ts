@@ -2,10 +2,6 @@ import { API_BASE_URL } from "./config";
 
 export type RegistrationPayload = {
   synthetic_voter_id: string;
-  full_name: string;
-  date_of_birth: string;
-  address: string;
-  contact_number?: string;
 };
 
 export type RegistrationResponse = RegistrationPayload & {
@@ -17,7 +13,6 @@ export type RegistrationResponse = RegistrationPayload & {
 export type RegistrationSummary = {
   id: number;
   synthetic_voter_id: string;
-  full_name: string;
 };
 
 export type IrisEnrollment = {
@@ -25,7 +20,6 @@ export type IrisEnrollment = {
   registration_id: number;
   eye_side: "left" | "right";
   source: "manual" | "research_dataset";
-  dataset_name: string | null;
   status: "PROCESSING" | "PROCESSED" | "FAILED";
   quality: {
     sharpness: number;
@@ -34,6 +28,7 @@ export type IrisEnrollment = {
     iris_area_fraction: number;
   } | null;
   algorithm_version: string;
+  template_format_version: number;
   failure_code: string | null;
   created_at: string;
 };
@@ -60,6 +55,7 @@ export type AlertSort = "newest" | "lowest_distance";
 export type OfficerRole = "ADMIN" | "REVIEWER" | "VIEWER";
 
 export type Officer = {
+  revision: number;
   id: string;
   full_name: string;
   username: string;
@@ -142,6 +138,7 @@ export type IrisEnrollmentRecord = {
   processing_status: string;
   matching_status: MatchingStatus;
   algorithm_version: string;
+  template_format_version: number;
   created_at: string;
 };
 
@@ -157,6 +154,8 @@ export type OfficerDashboardSummary = {
 };
 
 export type DuplicateAlert = {
+  revision: number;
+  superseded_at: string | null;
   id: number;
   enrollment_id: number;
   candidate_registration_id: number;
@@ -170,6 +169,7 @@ export type DuplicateAlert = {
   eye_side: "left" | "right";
   status: ReviewStatus;
   algorithm_version: string;
+  template_format_version: number;
   review_note: string | null;
   reviewed_by: string | null;
   reviewed_at: string | null;
@@ -203,6 +203,8 @@ export type RankedCandidate = {
   angular_shift: number;
   eye_side: "left" | "right";
   potential_match: boolean;
+  algorithm_version: string;
+  template_format_version: number;
 };
 
 export class IrisEnrollmentError extends Error {
@@ -219,6 +221,7 @@ async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<R
   try {
     return await fetch(input, init);
   } catch {
+    init?.signal?.throwIfAborted();
     throw new IrisEnrollmentError(
       "IrisVote API is unavailable. Check your connection and try again.",
     );
@@ -229,22 +232,46 @@ async function parseApiResponse<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
     const detail = body?.detail;
-    const message = typeof detail === "string"
-      ? detail
-      : Array.isArray(detail)
-        ? detail.map((issue: { msg?: string }) => issue.msg).filter(Boolean).join(" ")
-        : detail?.message;
-    const error = new IrisEnrollmentError(message || "The request could not be completed.");
+    const saved = detail?.enrollment;
+    const enrollment = Number.isSafeInteger(saved?.id) && Number.isSafeInteger(saved?.registration_id)
+      && (saved.status === "PROCESSED" || saved.status === "FAILED") ? saved as IrisEnrollment : undefined;
+    const messages: Record<number, string> = {
+      400: "The request could not be read. Check the form and try again.",
+      401: "Sign-in failed or your officer session expired.",
+      403: "Your officer account cannot perform this action.",
+      404: "This record is no longer available.",
+      408: "The request took too long. Check your connection and try again.",
+      409: "The record changed or already exists. Refresh the current information.",
+      413: "The upload exceeds the allowed size.",
+      415: "Choose a PNG or JPEG image.",
+      422: "Check the submitted fields and image format, then try again.",
+      429: "Too many requests. Wait briefly before trying again.",
+    };
+    let message = messages[response.status] ?? "The server could not complete the request. Try again shortly.";
+    if (response.status === 409 && detail === "Synthetic voter ID is already registered") message = detail;
+    if (enrollment?.status === "PROCESSED") message = "Enrollment was saved; matching could not complete.";
+    if (enrollment?.status === "FAILED") message = "The image could not be processed. See the saved attempt below.";
+    const error = new IrisEnrollmentError(message);
     error.status = response.status;
-    if (detail?.enrollment) error.enrollment = detail.enrollment as IrisEnrollment;
+    error.enrollment = enrollment;
     throw error;
   }
-  if (body === null) {
+  if (body === null || typeof body !== "object") {
     const error = new IrisEnrollmentError("IrisVote API returned an invalid response.");
     error.status = response.status;
     throw error;
   }
   return body as T;
+}
+
+export type PageOptions = { before?: number; limit?: number; signal?: AbortSignal; search?: string };
+
+function pageQuery(options: PageOptions) {
+  const query = new URLSearchParams();
+  if (options.before !== undefined) query.set("before_id", String(options.before));
+  if (options.limit !== undefined) query.set("limit", String(options.limit));
+  if (options.search) query.set("search", options.search);
+  return query;
 }
 
 async function authenticatedRequest<T>(
@@ -255,6 +282,7 @@ async function authenticatedRequest<T>(
   const headers = new Headers(init?.headers);
   headers.set("Authorization", `Bearer ${token}`);
   const response = await apiFetch(`${API_BASE_URL}${path}`, {
+    cache: "no-store",
     ...init,
     headers,
   });
@@ -264,11 +292,13 @@ async function authenticatedRequest<T>(
 export async function loginOfficer(
   username: string,
   password: string,
+  signal?: AbortSignal,
 ): Promise<OfficerLoginResponse> {
   const response = await apiFetch(`${API_BASE_URL}/api/v1/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username, password }),
+    signal,
   });
   return parseApiResponse<OfficerLoginResponse>(response);
 }
@@ -281,16 +311,17 @@ export async function logoutOfficer(token: string): Promise<void> {
   const response = await apiFetch(`${API_BASE_URL}/api/v1/auth/logout`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(10000),
   });
   if (!response.ok) await parseApiResponse<void>(response);
 }
 
-export async function listOfficers(token: string): Promise<Officer[]> {
-  return authenticatedRequest<Officer[]>("/api/v1/officers", token);
+export async function listOfficers(token: string, signal?: AbortSignal): Promise<Officer[]> {
+  return authenticatedRequest<Officer[]>("/api/v1/officers", token, { signal });
 }
 
-export async function listOfficerAuditEvents(token: string): Promise<OfficerAuditEvent[]> {
-  return authenticatedRequest<OfficerAuditEvent[]>("/api/v1/officers/audit-events?limit=100", token);
+export async function listOfficerAuditEvents(token: string, options: PageOptions = {}): Promise<OfficerAuditEvent[]> {
+  return authenticatedList(`/api/v1/officers/audit-events?${pageQuery(options)}`, token, options.signal);
 }
 
 export async function createOfficer(
@@ -301,8 +332,10 @@ export async function createOfficer(
     password: string;
     role: OfficerRole;
   },
+  signal?: AbortSignal,
 ): Promise<Officer> {
   return authenticatedRequest<Officer>("/api/v1/officers", token, {
+    signal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -312,10 +345,12 @@ export async function createOfficer(
 export async function updateOfficer(
   token: string,
   officerId: string,
-  payload: { role?: OfficerRole; is_active?: boolean },
+  payload: { role?: OfficerRole; is_active?: boolean; expected_revision: number },
+  signal?: AbortSignal,
 ): Promise<Officer> {
   return authenticatedRequest<Officer>(`/api/v1/officers/${encodeURIComponent(officerId)}`, token, {
     method: "PATCH",
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
@@ -325,57 +360,60 @@ export async function deleteIrisEnrollmentBiometricData(
   token: string,
   enrollmentId: number,
   confirmation: string,
+  signal?: AbortSignal,
 ): Promise<BiometricDeletionEvent> {
   return authenticatedRequest(
     `/api/v1/iris-enrollments/${enrollmentId}/biometric-data`,
     token,
     {
       method: "DELETE",
+      signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ confirmation }),
     },
   );
 }
 
-export async function listBiometricDeletionEvents(
-  token: string,
-  limit = 50,
-): Promise<BiometricDeletionEvent[]> {
-  return authenticatedRequest(
-    `/api/v1/biometric-deletion-events?limit=${limit}`,
-    token,
-  );
+export async function listBiometricDeletionEvents(token: string, options: PageOptions = {}): Promise<BiometricDeletionEvent[]> {
+  return authenticatedList(`/api/v1/biometric-deletion-events?${pageQuery(options)}`, token, options.signal);
 }
 
 export async function getBiometricDeletionEvent(
   token: string,
   eventId: number,
+  signal?: AbortSignal,
 ): Promise<BiometricDeletionEventDetail> {
-  return authenticatedRequest(`/api/v1/biometric-deletion-events/${eventId}`, token);
+  return authenticatedRequest(`/api/v1/biometric-deletion-events/${eventId}`, token, { signal });
 }
 
 export async function listDuplicateAlerts(
-  token: string,
-  status?: ReviewStatus,
-  sortBy: AlertSort = "newest",
-  limit = 100,
-  offset = 0,
+  token: string, status?: ReviewStatus, sortBy: AlertSort = "newest", options: PageOptions = {},
 ): Promise<DuplicateAlert[]> {
-  const query = new URLSearchParams({
-    sort_by: sortBy,
-    limit: String(limit),
-    offset: String(offset),
-  });
+  const query = pageQuery(options);
+  query.set("sort_by", sortBy);
   if (status) query.set("status", status);
-  return authenticatedRequest<DuplicateAlert[]>(`/api/v1/duplicate-alerts?${query}`, token);
+  return authenticatedList(`/api/v1/duplicate-alerts?${query}`, token, options.signal);
 }
 
-export async function getOfficerDashboardSummary(token: string): Promise<OfficerDashboardSummary> {
-  return authenticatedRequest<OfficerDashboardSummary>("/api/v1/officer-dashboard/summary", token);
+export async function getOfficerDashboardSummary(token: string, signal?: AbortSignal): Promise<OfficerDashboardSummary> {
+  return authenticatedRequest<OfficerDashboardSummary>("/api/v1/officer-dashboard/summary", token, { signal });
 }
 
-export async function getDuplicateAlert(token: string, alertId: number): Promise<DuplicateAlertDetail> {
-  return authenticatedRequest<DuplicateAlertDetail>(`/api/v1/duplicate-alerts/${alertId}`, token);
+export const REVIEW_HISTORY_PAGE_SIZE = 20;
+
+export async function getDuplicateAlert(token: string, alertId: number, signal?: AbortSignal, historyBefore?: number): Promise<DuplicateAlertDetail> {
+  const query = new URLSearchParams({ history_limit: String(REVIEW_HISTORY_PAGE_SIZE + 1) });
+  if (historyBefore !== undefined) query.set("history_before_id", String(historyBefore));
+  return authenticatedRequest<DuplicateAlertDetail>(`/api/v1/duplicate-alerts/${alertId}?${query}`, token, { signal });
+}
+
+export async function reloadConflictingAlert(token: string, alertId: number, signal?: AbortSignal): Promise<DuplicateAlertDetail | null> {
+  try {
+    return await getDuplicateAlert(token, alertId, signal);
+  } catch (error) {
+    if (error instanceof IrisEnrollmentError && error.status === 404) return null;
+    throw error;
+  }
 }
 
 export async function updateDuplicateAlert(
@@ -384,67 +422,89 @@ export async function updateDuplicateAlert(
   status: ReviewStatus,
   note: string,
   expectedStatus: ReviewStatus,
+  expectedRevision: number,
+  signal?: AbortSignal,
 ): Promise<DuplicateAlertDetail> {
   return authenticatedRequest<DuplicateAlertDetail>(
-    `/api/v1/duplicate-alerts/${alertId}/review`,
+    `/api/v1/duplicate-alerts/${alertId}/review?history_limit=${REVIEW_HISTORY_PAGE_SIZE + 1}`,
     token,
     {
       method: "PATCH",
+      signal,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status, note, expected_status: expectedStatus }),
+      body: JSON.stringify({ status, note, expected_status: expectedStatus, expected_revision: expectedRevision }),
     },
   );
 }
 
-export async function runIrisMatching(token: string, enrollmentId: number): Promise<{
+type MatchingResult = {
   matching_status: MatchingStatus;
+  matching_failure_code: string | null;
   comparison_count: number;
   potential_match_count: number;
+};
+
+export async function getIrisMatchingStatus(token: string, enrollmentId: number, signal?: AbortSignal): Promise<MatchingResult> {
+  return authenticatedRequest(`/api/v1/iris-enrollments/${enrollmentId}/matching-status`, token, { signal });
+}
+
+export async function runIrisMatching(token: string, enrollmentId: number, signal?: AbortSignal): Promise<MatchingResult & {
   ranked_candidates: RankedCandidate[];
 }> {
-  return authenticatedRequest(`/api/v1/iris-enrollments/${enrollmentId}/match`, token, { method: "POST" });
+  return authenticatedRequest(`/api/v1/iris-enrollments/${enrollmentId}/match`, token, { method: "POST", signal });
 }
 
-export async function listRegistrations(): Promise<RegistrationSummary[]> {
-  const response = await apiFetch(`${API_BASE_URL}/api/v1/registrations`);
-  return parseApiResponse<RegistrationSummary[]>(response);
+async function authenticatedList<T>(path: string, token: string, signal?: AbortSignal): Promise<T[]> {
+  const data = await authenticatedRequest<T[]>(path, token, { signal });
+  if (!Array.isArray(data)) throw new IrisEnrollmentError("IrisVote API returned an invalid response.");
+  return data;
 }
 
-export async function listIrisEnrollments(registrationId: number): Promise<IrisEnrollment[]> {
-  const response = await apiFetch(`${API_BASE_URL}/api/v1/registrations/${registrationId}/iris-enrollments`);
-  return parseApiResponse<IrisEnrollment[]>(response);
+export async function listRegistrations(token: string, options: PageOptions = {}): Promise<RegistrationSummary[]> {
+  return authenticatedList(`/api/v1/registrations?${pageQuery(options)}`, token, options.signal);
+}
+
+export async function listIrisEnrollments(token: string, registrationId: number, options: PageOptions = {}): Promise<IrisEnrollment[]> {
+  return authenticatedList(`/api/v1/registrations/${registrationId}/iris-enrollments?${pageQuery(options)}`, token, options.signal);
+}
+
+export async function getResearchImportSettings(token: string, signal?: AbortSignal): Promise<{ dataset_name: string | null }> {
+  return authenticatedRequest("/api/v1/research-datasets/import-settings", token, { signal });
 }
 
 export async function submitIrisImage(
+  token: string,
   registrationId: number,
   eyeSide: "left" | "right",
   file: File,
   source: "manual" | "research_dataset",
   datasetName?: string,
   subjectReference?: string,
+  signal?: AbortSignal,
 ): Promise<IrisEnrollment> {
   const form = new FormData();
   form.set("eye_side", eyeSide);
-  form.set("file", file);
+  form.set("file", file, file.type === "image/jpeg" ? "iris.jpg" : "iris.png");
   const endpoint = source === "manual"
-    ? `${API_BASE_URL}/api/v1/registrations/${registrationId}/iris-enrollments`
-    : `${API_BASE_URL}/api/v1/research-datasets/import`;
+    ? `/api/v1/registrations/${registrationId}/iris-enrollments`
+    : "/api/v1/research-datasets/import";
   if (source === "research_dataset") {
     form.set("registration_id", String(registrationId));
     form.set("dataset_name", datasetName || "");
     form.set("subject_reference", subjectReference || "");
   }
-  const response = await apiFetch(endpoint, { method: "POST", body: form });
-  return parseApiResponse<IrisEnrollment>(response);
+  return authenticatedRequest(endpoint, token, { method: "POST", body: form, signal });
 }
 
 export async function createRegistration(
+  token: string,
   payload: RegistrationPayload,
+  signal?: AbortSignal,
 ): Promise<RegistrationResponse> {
-  const response = await apiFetch(`${API_BASE_URL}/api/v1/registrations`, {
+  return authenticatedRequest("/api/v1/registrations", token, {
+    signal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  return parseApiResponse<RegistrationResponse>(response);
 }

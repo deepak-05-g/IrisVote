@@ -18,6 +18,7 @@ os.environ["OFFICER_LOGIN_MAX_ATTEMPTS"] = "5"
 os.environ["OFFICER_LOGIN_WINDOW_SECONDS"] = "300"
 os.environ["IRIS_MATCH_THRESHOLD"] = "0.30"
 os.environ.pop("CORS_ALLOWED_ORIGINS", None)
+os.environ.pop("IRISVOTE_RESEARCH_DATASET", None)
 
 from app.auth import login_rate_limiter
 from app.database.base import Base

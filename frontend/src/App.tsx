@@ -1,4 +1,10 @@
-import { Button } from "./components/ui/button";
+import { useEffect, useSyncExternalStore } from "react";
+
+import LocalLink from "./components/LocalLink";
+import { buttonClasses } from "./components/ui/button";
+import DuplicateReview from "./pages/DuplicateReview";
+import IrisEnrollment from "./pages/IrisEnrollment";
+import Register from "./pages/Register";
 import "./App.css";
 
 const modules = [
@@ -8,17 +14,17 @@ const modules = [
   { label: "Polling verification", status: "Coming soon", href: null },
 ];
 
-function App() {
+function LandingPage() {
   return (
     <main className="app-shell">
       <nav className="topbar" aria-label="Primary navigation">
-        <a className="brand" href="/">
+        <LocalLink className="brand" href="/">
           <span className="brand-mark" aria-hidden="true">IV</span>
           <span>IrisVote</span>
-        </a>
+        </LocalLink>
         <div className="nav-links">
           {modules.map((module) => module.href ? (
-            <a href={module.href} key={module.label}>{module.label}</a>
+            <LocalLink href={module.href} key={module.label}>{module.label}</LocalLink>
           ) : (
             <span className="nav-link-disabled" aria-disabled="true" key={module.label}>
               {module.label} · {module.status}
@@ -37,7 +43,7 @@ function App() {
             A biometric score never confirms fraud or blocks a registration.
           </p>
           <div className="hero-actions">
-            <a href="/iris-enrollment"><Button>Explore the workspace</Button></a>
+            <LocalLink href="/iris-enrollment" className={`hero-button ${buttonClasses}`}>Explore the workspace</LocalLink>
             <a className="text-link" href="#how-it-works">How it works <span aria-hidden="true">→</span></a>
           </div>
         </div>
@@ -76,4 +82,26 @@ function App() {
   );
 }
 
-export default App;
+function subscribeToNavigation(onNavigate: () => void) {
+  window.addEventListener("popstate", onNavigate);
+  return () => window.removeEventListener("popstate", onNavigate);
+}
+
+function getPath() {
+  return window.location.pathname.replace(/\/$/, "") || "/";
+}
+
+export default function App() {
+  const path = useSyncExternalStore(subscribeToNavigation, getPath);
+  useEffect(() => {
+    const heading = document.querySelector<HTMLElement>("main h1");
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+  }, [path]);
+  if (path === "/register") return <Register />;
+  if (path === "/iris-enrollment") return <IrisEnrollment />;
+  if (path === "/duplicate-review") return <DuplicateReview />;
+  return <LandingPage />;
+}

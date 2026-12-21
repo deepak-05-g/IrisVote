@@ -11,6 +11,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.database.workflow_lock import lock_workflow
 from app.models.officer import Officer
 from app.security import decode_access_token
 
@@ -132,6 +133,14 @@ def get_current_officer(
 CurrentOfficer = Annotated[Officer, Depends(get_current_officer)]
 
 
+def lock_officer_write(db: Session, officer: Officer) -> None:
+    version = officer.token_version
+    lock_workflow(db)
+    db.refresh(officer)
+    if not officer.is_active or officer.token_version != version:
+        raise unauthorized()
+
+
 def require_roles(*roles: str) -> Callable[..., Officer]:
     def role_guard(
         officer: Annotated[Officer, Depends(get_current_officer)],
@@ -150,4 +159,5 @@ DashboardOfficer = Annotated[
     Officer, Depends(require_roles("ADMIN", "REVIEWER", "VIEWER"))
 ]
 ReviewOfficer = Annotated[Officer, Depends(require_roles("ADMIN", "REVIEWER"))]
+IntakeOfficer = ReviewOfficer
 AdminOfficer = Annotated[Officer, Depends(require_roles("ADMIN"))]

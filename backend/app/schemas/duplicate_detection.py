@@ -31,6 +31,8 @@ class MatchingStatusResponse(BaseModel):
     matching_failure_code: str | None
     comparison_count: int
     potential_match_count: int
+    algorithm_version: str
+    template_format_version: int
 
 
 class RankedCandidateResponse(BaseModel):
@@ -45,6 +47,8 @@ class RankedCandidateResponse(BaseModel):
     angular_shift: int
     eye_side: Literal["left", "right"]
     potential_match: bool
+    algorithm_version: str
+    template_format_version: int
 
 
 class MatchRunResponse(MatchingStatusResponse):
@@ -69,6 +73,7 @@ class IrisEnrollmentRecord(BaseModel):
     processing_status: str
     matching_status: str
     algorithm_version: str
+    template_format_version: int
     created_at: datetime
 
 
@@ -76,6 +81,8 @@ class DuplicateAlertResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    revision: int
+    superseded_at: datetime | None
     enrollment_id: int
     candidate_registration_id: int
     candidate_enrollment_id: int
@@ -88,6 +95,7 @@ class DuplicateAlertResponse(BaseModel):
     eye_side: Literal["left", "right"]
     status: ReviewStatus
     algorithm_version: str
+    template_format_version: int
     review_note: str | None
     reviewed_by: str | None
     reviewed_at: datetime | None
@@ -112,6 +120,7 @@ class DuplicateAlertDetail(DuplicateAlertResponse):
 
 
 class DuplicateAlertReviewRequest(BaseModel):
+    expected_revision: int = Field(ge=1, strict=True)
     status: ReviewStatus
     expected_status: ReviewStatus | None = None
     note: str = Field(min_length=10, max_length=2000)

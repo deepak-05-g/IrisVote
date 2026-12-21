@@ -3,8 +3,10 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from app.iris_engine.image_headers import JPEG_SIGNATURE, PNG_SIGNATURE, jpeg_dimensions, png_dimensions
 
 ALGORITHM_VERSION = "opencv-hough-rubber-sheet-gabor-v1"
+TEMPLATE_FORMAT_VERSION = 1
 MIN_IMAGE_SIDE = 128
 MAX_IMAGE_SIDE = 4096
 MAX_IMAGE_PIXELS = 16_000_000
@@ -20,6 +22,8 @@ class IrisProcessingError(ValueError):
 
 @dataclass(frozen=True)
 class ProcessedIris:
+    algorithm_version: str
+    template_format_version: int
     template: bytes
     mask: bytes
     width: int
@@ -27,16 +31,7 @@ class ProcessedIris:
     quality: dict[str, float]
 
 
-def decode_image(image_bytes: bytes | bytearray | memoryview) -> np.ndarray:
-    if not image_bytes:
-        raise IrisProcessingError("EMPTY_IMAGE", "The uploaded image is empty.")
-    try:
-        image = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
-    except cv2.error:
-        raise IrisProcessingError("INVALID_IMAGE", "The upload is not a readable PNG or JPEG image.") from None
-    if image is None:
-        raise IrisProcessingError("INVALID_IMAGE", "The upload is not a readable PNG or JPEG image.")
-    height, width = image.shape
+def _validate_dimensions(width: int, height: int) -> None:
     if (
         width < MIN_IMAGE_SIDE
         or height < MIN_IMAGE_SIDE
@@ -44,19 +39,47 @@ def decode_image(image_bytes: bytes | bytearray | memoryview) -> np.ndarray:
         or height > MAX_IMAGE_SIDE
         or width * height > MAX_IMAGE_PIXELS
     ):
-        image.fill(0)
         raise IrisProcessingError(
             "INVALID_DIMENSIONS",
-            f"Image dimensions must be between {MIN_IMAGE_SIDE}x{MIN_IMAGE_SIDE} "
-            f"and {MAX_IMAGE_SIDE}x{MAX_IMAGE_SIDE} pixels.",
+            "Image dimensions must be between 128 and 4096 pixels per side "
+            "and contain at most 16 million pixels.",
         )
+
+
+def decode_image(image_bytes: bytes | bytearray | memoryview) -> np.ndarray:
+    if not image_bytes:
+        raise IrisProcessingError("EMPTY_IMAGE", "The uploaded image is empty.")
+    invalid_image = "The upload is not a readable PNG or JPEG image."
+    with memoryview(image_bytes) as data:
+        try:
+            if data[:8] == PNG_SIGNATURE:
+                dimensions = png_dimensions(data)
+            elif data[:3] == JPEG_SIGNATURE:
+                dimensions = jpeg_dimensions(data)
+            else:
+                raise ValueError
+        except ValueError:
+            raise IrisProcessingError("INVALID_IMAGE", invalid_image) from None
+    _validate_dimensions(*dimensions)
+
+    try:
+        image = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    except cv2.error:
+        raise IrisProcessingError("INVALID_IMAGE", invalid_image) from None
+    if image is None:
+        raise IrisProcessingError("INVALID_IMAGE", invalid_image)
+    try:
+        _validate_dimensions(image.shape[1], image.shape[0])
+    except IrisProcessingError:
+        image.fill(0)
+        raise
     return image
 
 
 def process_iris_image(image_bytes: bytes | bytearray | memoryview) -> ProcessedIris:
     gray = decode_image(image_bytes)
     try:
-        return _process_decoded_iris_image(gray)
+        return process_decoded_iris_image(gray)
     finally:
         gray.fill(0)
 
@@ -127,6 +150,13 @@ def _normalize(
 ) -> np.ndarray:
     pupil_x, pupil_y, pupil_radius = pupil
     iris_x, iris_y, iris_radius = iris
+    geometry = (*pupil, *iris)
+    if (
+        not np.isfinite(geometry).all()
+        or pupil_radius <= 0
+        or iris_radius <= pupil_radius
+    ):
+        raise IrisProcessingError("SEGMENTATION_FAILED", "Iris geometry is invalid.")
     angles = np.linspace(0, 2 * np.pi, NORMALIZED_WIDTH, endpoint=False, dtype=np.float32)
     radial = np.linspace(0, 1, NORMALIZED_HEIGHT, dtype=np.float32)[:, None]
     pupil_xs = pupil_x + pupil_radius * np.cos(angles)
@@ -149,7 +179,19 @@ def _normalize(
     return normalized
 
 
-def _process_decoded_iris_image(gray: np.ndarray) -> ProcessedIris:
+def _erode_feature_support(valid: np.ndarray) -> np.ndarray:
+    return cv2.erode(
+        valid.astype(np.uint8),
+        np.ones((1, 31), dtype=np.uint8),
+        borderType=cv2.BORDER_REPLICATE,
+    ).astype(bool)
+
+
+def process_decoded_iris_image(gray: np.ndarray) -> ProcessedIris:
+    if not isinstance(gray, np.ndarray) or gray.dtype != np.uint8 or gray.ndim != 2:
+        raise IrisProcessingError("INVALID_IMAGE", "Expected an 8-bit grayscale image.")
+    _validate_dimensions(gray.shape[1], gray.shape[0])
+
     sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     contrast = float(gray.std())
     if contrast < 12:
@@ -161,11 +203,7 @@ def _process_decoded_iris_image(gray: np.ndarray) -> ProcessedIris:
 
     # Saturated highlights and very dark samples are masked; eyelid segmentation is not claimed.
     valid = (normalized >= 10) & (normalized <= 245)
-    feature_support = cv2.erode(
-        valid.astype(np.uint8),
-        np.ones((1, 31), dtype=np.uint8),
-        borderType=cv2.BORDER_REPLICATE,
-    ).astype(bool)
+    feature_support = _erode_feature_support(valid)
     valid_fraction = float(feature_support.mean())
     if valid_fraction < 0.45:
         raise IrisProcessingError("LOW_VALID_AREA", "Too much of the normalized iris is occluded or out of frame.")
@@ -195,6 +233,8 @@ def _process_decoded_iris_image(gray: np.ndarray) -> ProcessedIris:
         "iris_area_fraction": round(iris_area_fraction, 4),
     }
     return ProcessedIris(
+        algorithm_version=ALGORITHM_VERSION,
+        template_format_version=TEMPLATE_FORMAT_VERSION,
         template=template,
         mask=mask,
         width=NORMALIZED_WIDTH,

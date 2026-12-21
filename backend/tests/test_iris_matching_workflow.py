@@ -3,6 +3,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.models.iris_enrollment import IrisEnrollment
 from app.models.iris_match import DuplicateAlert, IrisMatchResult
+from app.iris_engine.processing import ALGORITHM_VERSION, TEMPLATE_FORMAT_VERSION
 from app.models.registration import Registration
 from tests.auth_helpers import auth_headers
 from tests.iris_fixtures import synthetic_iris_png
@@ -11,11 +12,9 @@ from tests.iris_fixtures import synthetic_iris_png
 def _create_registration(client, suffix: str) -> int:
     response = client.post(
         "/api/v1/registrations",
+        headers=auth_headers(client),
         json={
             "synthetic_voter_id": f"IV-{suffix}",
-            "full_name": f"Synthetic {suffix}",
-            "date_of_birth": "1990-04-12",
-            "address": "Synthetic test address",
         },
     )
     assert response.status_code == 201
@@ -25,6 +24,7 @@ def _create_registration(client, suffix: str) -> int:
 def _enroll(client, registration_id: int, eye_side: str, image: bytes | None = None):
     return client.post(
         f"/api/v1/registrations/{registration_id}/iris-enrollments",
+        headers=auth_headers(client),
         data={"eye_side": eye_side},
         files={"file": ("synthetic-eye.png", image or synthetic_iris_png(), "image/png")},
     )
@@ -40,6 +40,8 @@ def test_new_enrollment_searches_existing_same_eye_and_creates_review_alert(api_
 
     second = _enroll(client, second_registration, "left")
     assert second.status_code == 201
+    assert second.json()["algorithm_version"] == ALGORITHM_VERSION
+    assert second.json()["template_format_version"] == TEMPLATE_FORMAT_VERSION
     status_path = f"/api/v1/iris-enrollments/{second.json()['id']}/matching-status"
     assert client.get(status_path).status_code == 401
     matching_status = client.get(status_path, headers=auth_headers(client))
@@ -53,6 +55,8 @@ def test_new_enrollment_searches_existing_same_eye_and_creates_review_alert(api_
     assert alerts.status_code == 200
     assert len(alerts.json()) == 1
     assert alerts.json()[0]["score"] == 0.0
+    assert alerts.json()[0]["algorithm_version"] == ALGORITHM_VERSION
+    assert alerts.json()[0]["template_format_version"] == TEMPLATE_FORMAT_VERSION
     assert alerts.json()[0]["threshold"] == 0.3
     assert alerts.json()[0]["status"] == "PENDING_REVIEW"
     assert alerts.json()[0]["query_registration"]["id"] == second_registration
@@ -62,6 +66,7 @@ def test_new_enrollment_searches_existing_same_eye_and_creates_review_alert(api_
         results = db.query(IrisMatchResult).all()
         assert len(results) == 1
         assert results[0].normalized_hamming_distance == 0
+        assert results[0].template_format_version == TEMPLATE_FORMAT_VERSION
 
 
 def test_matching_excludes_same_registration_and_opposite_eye(api_client) -> None:
@@ -160,6 +165,7 @@ def test_review_authentication_audit_and_no_registration_mutation(api_client) ->
         json={
             "status": "DISMISSED",
             "expected_status": "PENDING_REVIEW",
+            "expected_revision": 1,
             "note": "Inspected registration records",
         },
     )
@@ -169,6 +175,7 @@ def test_review_authentication_audit_and_no_registration_mutation(api_client) ->
         json={
             "status": "UNDER_REVIEW",
             "expected_status": "PENDING_REVIEW",
+            "expected_revision": 1,
             "note": "Requesting independent record comparison.",
         },
     )
@@ -184,6 +191,7 @@ def test_review_authentication_audit_and_no_registration_mutation(api_client) ->
         json={
             "status": "UNDER_REVIEW",
             "expected_status": "UNDER_REVIEW",
+            "expected_revision": 2,
             "note": "Cross-check requested from a second officer.",
         },
     )
@@ -197,6 +205,7 @@ def test_review_authentication_audit_and_no_registration_mutation(api_client) ->
         json={
             "status": "DISMISSED",
             "expected_status": "UNDER_REVIEW",
+            "expected_revision": 3,
             "note": "Independent review found no basis to retain the alert.",
         },
     )
@@ -223,6 +232,7 @@ def test_invalid_review_note_and_status_are_rejected(api_client) -> None:
         json={
             "status": "UNDER_REVIEW",
             "expected_status": "PENDING_REVIEW",
+            "expected_revision": 1,
             "note": "   ",
         },
     )
@@ -232,6 +242,7 @@ def test_invalid_review_note_and_status_are_rejected(api_client) -> None:
         json={
             "status": "REJECTED",
             "expected_status": "PENDING_REVIEW",
+            "expected_revision": 1,
             "note": "Invalid status test.",
         },
     )
@@ -317,6 +328,29 @@ def test_incompatible_candidate_dimensions_fail_matching_closed(api_client) -> N
     with session_factory() as db:
         query = db.get(IrisEnrollment, enrollment["id"])
         assert query is not None
+        assert query.matching_status == "MATCHING_FAILED"
+        assert query.matching_failure_code == "INCOMPATIBLE_TEMPLATE"
+        assert db.query(IrisMatchResult).filter_by(query_enrollment_id=query.id).count() == 0
+        assert db.query(DuplicateAlert).filter_by(enrollment_id=query.id).count() == 0
+
+
+def test_unsupported_template_format_fails_matching_without_publishing_evidence(api_client) -> None:
+    client, session_factory = api_client
+    candidate_registration = _create_registration(client, "FMT001")
+    candidate_response = _enroll(client, candidate_registration, "left")
+    with session_factory() as db:
+        candidate = db.get(IrisEnrollment, candidate_response.json()["id"])
+        candidate.template_format_version = TEMPLATE_FORMAT_VERSION + 1
+        db.commit()
+
+    query_registration = _create_registration(client, "FMT002")
+    response = _enroll(client, query_registration, "left")
+
+    assert response.status_code == 503
+    saved = response.json()["detail"]["enrollment"]
+    assert saved["template_format_version"] == TEMPLATE_FORMAT_VERSION
+    with session_factory() as db:
+        query = db.get(IrisEnrollment, saved["id"])
         assert query.matching_status == "MATCHING_FAILED"
         assert query.matching_failure_code == "INCOMPATIBLE_TEMPLATE"
         assert db.query(IrisMatchResult).filter_by(query_enrollment_id=query.id).count() == 0

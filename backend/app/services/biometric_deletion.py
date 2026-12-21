@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models.biometric_audit import (
@@ -97,6 +97,21 @@ def delete_enrollment_biometric_data(
     )
     db.flush()
 
+    affected_queries = select(IrisMatchResult.query_enrollment_id).where(
+        IrisMatchResult.candidate_enrollment_id == enrollment_id
+    )
+    db.execute(
+        update(IrisEnrollment)
+        .where(
+            IrisEnrollment.id != enrollment_id,
+            IrisEnrollment.status == "PROCESSED",
+            or_(
+                IrisEnrollment.id.in_(affected_queries),
+                IrisEnrollment.id.in_({alert.enrollment_id for alert in alerts}),
+            ),
+        )
+        .values(matching_status="ENROLLED", matching_failure_code=None, failed_comparison_count=None)
+    )
     if alert_ids:
         db.execute(
             delete(DuplicateAlertReview).where(DuplicateAlertReview.alert_id.in_(alert_ids))
@@ -111,6 +126,5 @@ def delete_enrollment_biometric_data(
         )
     )
     db.delete(enrollment)
-    db.commit()
-    db.refresh(event)
+    db.flush()
     return BiometricDeletionResult(event=event)

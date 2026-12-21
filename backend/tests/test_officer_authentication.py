@@ -159,7 +159,7 @@ def test_reviewer_can_review_but_cannot_manage_accounts(api_client) -> None:
     self_escalation = client.patch(
         f"/api/v1/officers/{REVIEWER_ID}",
         headers=headers,
-        json={"role": "ADMIN"},
+        json={"role": "ADMIN", "expected_revision": 0},
     )
 
     assert summary.status_code == 200
@@ -193,12 +193,12 @@ def test_admin_creates_accounts_enforces_unique_username_and_audits_changes(api_
     changed_role = client.patch(
         f"/api/v1/officers/{officer_id}",
         headers=headers,
-        json={"role": "REVIEWER"},
+        json={"role": "REVIEWER", "expected_revision": 0},
     )
     deactivated = client.patch(
         f"/api/v1/officers/{officer_id}",
         headers=headers,
-        json={"is_active": False},
+        json={"is_active": False, "expected_revision": 1},
     )
     accounts = client.get("/api/v1/officers", headers=headers)
     audit = client.get("/api/v1/officers/audit-events", headers=headers)
@@ -230,7 +230,7 @@ def test_account_changes_revoke_old_tokens_and_inactive_login_is_denied(api_clie
     changed = client.patch(
         f"/api/v1/officers/{REVIEWER_ID}",
         headers=admin_headers,
-        json={"role": "VIEWER"},
+        json={"role": "VIEWER", "expected_revision": 0},
     )
     after = client.get("/api/v1/auth/me", headers=old_reviewer_headers)
     new_login = _login(client, "reviewer")
@@ -243,7 +243,7 @@ def test_account_changes_revoke_old_tokens_and_inactive_login_is_denied(api_clie
     deactivated = client.patch(
         f"/api/v1/officers/{REVIEWER_ID}",
         headers=admin_headers,
-        json={"is_active": False},
+        json={"is_active": False, "expected_revision": 1},
     )
     inactive_login = _login(client, "reviewer")
     assert deactivated.status_code == 200
@@ -255,7 +255,7 @@ def test_administrator_cannot_change_own_role_or_disable_last_active_account(api
     response = client.patch(
         f"/api/v1/officers/{ADMIN_ID}",
         headers=auth_headers(client, "admin"),
-        json={"is_active": False},
+        json={"is_active": False, "expected_revision": 0},
     )
     assert response.status_code == 409
     assert "own role or account status" in response.json()["detail"]
@@ -269,7 +269,7 @@ def test_officer_account_management_rejects_empty_and_unknown_changes(api_client
     missing = client.patch(
         "/api/v1/officers/not-an-officer",
         headers=headers,
-        json={"is_active": False},
+        json={"is_active": False, "expected_revision": 0},
     )
     self_registration = client.post(
         "/api/v1/auth/register",

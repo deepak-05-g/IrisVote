@@ -3,7 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.auth import CurrentOfficer, login_rate_limiter, unauthorized
+from app.auth import CurrentOfficer, lock_officer_write, login_rate_limiter, unauthorized
 from app.database.session import get_db
 from app.models.officer import Officer
 from app.schemas.officer import OfficerLoginRequest, OfficerResponse, OfficerTokenResponse
@@ -25,6 +25,7 @@ def _officer_response(officer: Officer) -> dict:
         "is_active": officer.is_active,
         "created_at": officer.created_at,
         "updated_at": officer.updated_at,
+        "revision": officer.token_version,
     }
 
 
@@ -90,14 +91,8 @@ def logout(
     officer: CurrentOfficer,
     db: Session = Depends(get_db),
 ) -> None:
-    current = db.scalar(
-        select(Officer)
-        .where(Officer.id == officer.id)
-        .with_for_update()
-    )
-    if current is None or not current.is_active:
-        raise unauthorized()
-    current.token_version += 1
+    lock_officer_write(db, officer)
+    officer.token_version += 1
     try:
         db.commit()
     except SQLAlchemyError:

@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.auth import AdminOfficer
+from app.auth import AdminOfficer, lock_officer_write
 from app.database.session import get_db
 from app.models.biometric_audit import (
     BiometricDeletionAlertArchive,
@@ -54,7 +54,10 @@ def delete_iris_enrollment_biometric_data(
             detail=f"Confirmation must exactly match DELETE {enrollment_id}.",
         )
     try:
+        lock_officer_write(db, officer)
         result = delete_enrollment_biometric_data(db, enrollment_id, officer)
+        response = _event_response(result.event)
+        db.commit()
     except LookupError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -66,7 +69,7 @@ def delete_iris_enrollment_biometric_data(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Biometric data deletion could not be completed.",
         ) from None
-    return _event_response(result.event)
+    return response
 
 
 @router.get(
@@ -77,11 +80,14 @@ def list_biometric_deletion_events(
     _officer: AdminOfficer,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    before_id: int | None = Query(default=None, ge=1, le=2147483647),
     db: Session = Depends(get_db),
 ) -> list[dict]:
+    query = select(BiometricDeletionEvent)
+    if before_id is not None:
+        query = query.where(BiometricDeletionEvent.id < before_id)
     events = db.scalars(
-        select(BiometricDeletionEvent)
-        .order_by(BiometricDeletionEvent.created_at.desc(), BiometricDeletionEvent.id.desc())
+        query.order_by(BiometricDeletionEvent.id.desc())
         .offset(offset)
         .limit(limit)
     ).all()

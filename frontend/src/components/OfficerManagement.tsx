@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { FormEvent } from "react";
 
+import PageControls from "./PageControls";
+import { useRead, useRequestScope, useSessionView } from "../lib/workflow";
 import { Button } from "./ui/button";
 import {
   createOfficer,
@@ -15,6 +17,7 @@ import {
 
 type Props = {
   token: string;
+  view: Map<string, unknown>;
   currentOfficer: Officer;
   onUnauthorized: () => void;
 };
@@ -22,7 +25,7 @@ type Props = {
 const ROLE_OPTIONS: OfficerRole[] = ["ADMIN", "REVIEWER", "VIEWER"];
 
 function messageFrom(error: unknown): string {
-  return error instanceof Error ? error.message : "Officer management request failed.";
+  return error instanceof IrisEnrollmentError ? error.message : "Officer management request failed.";
 }
 
 function formatDate(value: string): string {
@@ -40,9 +43,7 @@ function describeEvent(event: OfficerAuditEvent): string {
   return `Officer account created with role ${event.new_role}`;
 }
 
-export default function OfficerManagement({ token, currentOfficer, onUnauthorized }: Props) {
-  const [officers, setOfficers] = useState<Officer[]>([]);
-  const [events, setEvents] = useState<OfficerAuditEvent[]>([]);
+export default function OfficerManagement({ token, currentOfficer, onUnauthorized, view }: Props) {
   const [editedRoles, setEditedRoles] = useState<Record<string, OfficerRole>>({});
   const [fullName, setFullName] = useState("");
   const [username, setUsername] = useState("");
@@ -52,93 +53,68 @@ export default function OfficerManagement({ token, currentOfficer, onUnauthorize
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  async function refreshAccounts() {
-    const [nextOfficers, nextEvents] = await Promise.all([
-      listOfficers(token),
-      listOfficerAuditEvents(token),
-    ]);
-    setOfficers(nextOfficers);
-    setEvents(nextEvents);
-    setEditedRoles(
-      Object.fromEntries(nextOfficers.map((officer) => [officer.id, officer.role])),
-    );
-  }
+  const requests = useRequestScope();
+  const accounts = useRead("accounts", (signal) => listOfficers(token, signal), onUnauthorized);
+  const officers = accounts.data ?? [];
+  const [cursors, setCursors] = useSessionView(view, "officer-audit", [] as number[]);
+  const audit = useRead(JSON.stringify(cursors), (signal) =>
+    listOfficerAuditEvents(token, { before: cursors.at(-1), limit: 21, signal }), onUnauthorized);
+  const events = audit.data?.slice(0, 20) ?? [];
 
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      setIsLoading(true);
-      try {
-        const [nextOfficers, nextEvents] = await Promise.all([
-          listOfficers(token),
-          listOfficerAuditEvents(token),
-        ]);
-        if (!active) return;
-        setOfficers(nextOfficers);
-        setEvents(nextEvents);
-        setEditedRoles(
-          Object.fromEntries(nextOfficers.map((officer) => [officer.id, officer.role])),
-        );
-      } catch (requestError) {
-        if (!active) return;
-        if (requestError instanceof IrisEnrollmentError && requestError.status === 401) {
-          onUnauthorized();
-        } else {
-          setError(messageFrom(requestError));
-        }
-      } finally {
-        if (active) setIsLoading(false);
-      }
-    }
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [token, onUnauthorized]);
-
-  async function runManagementAction(action: () => Promise<void>, fallback: string) {
+  async function runManagementAction(action: (signal: AbortSignal) => Promise<void>, fallback: string) {
+    const request = requests.start("officer", true);
+    if (!request) return;
     setIsLoading(true);
     setError("");
     setMessage("");
     try {
-      await action();
+      await action(request.signal);
+      if (request.signal.aborted) return;
+      setEditedRoles({});
+      accounts.reload();
+      audit.reload();
     } catch (requestError) {
-      if (requestError instanceof IrisEnrollmentError && requestError.status === 401) {
-        onUnauthorized();
-      } else {
-        setError(requestError instanceof Error ? requestError.message : fallback);
+      if (request.signal.aborted) return;
+      if (requestError instanceof IrisEnrollmentError && requestError.status === 401) onUnauthorized();
+      else {
+        setError(messageFrom(requestError) || fallback);
+        if (requestError instanceof IrisEnrollmentError && requestError.status === 409) {
+          setEditedRoles({});
+          accounts.reload();
+          audit.reload();
+        }
       }
     } finally {
-      setIsLoading(false);
+      if (requests.finish("officer", request)) setIsLoading(false);
     }
   }
 
   async function submitNewOfficer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    await runManagementAction(async () => {
+    await runManagementAction(async (signal) => {
       const created = await createOfficer(token, {
         full_name: fullName,
         username,
         password,
         role,
-      });
+      }, signal);
+      if (signal.aborted) return;
       setPassword("");
       setFullName("");
       setUsername("");
-      await refreshAccounts();
       setMessage(`Created ${created.full_name} as ${created.role}.`);
     }, "Officer account could not be created.");
   }
 
   async function saveRole(officer: Officer) {
-    const nextRole = editedRoles[officer.id];
+    const nextRole = editedRoles[officer.id] ?? officer.role;
     if (nextRole === officer.role) return;
     if (!window.confirm(`Change ${officer.full_name}'s role from ${officer.role} to ${nextRole}?`)) {
       return;
     }
-    await runManagementAction(async () => {
-      await updateOfficer(token, officer.id, { role: nextRole });
-      await refreshAccounts();
+    await runManagementAction(async (signal) => {
+      await updateOfficer(token, officer.id, { role: nextRole, expected_revision: officer.revision }, signal);
+      if (signal.aborted) return;
       setMessage(`Updated ${officer.full_name}'s role.`);
     }, "Officer role could not be updated.");
   }
@@ -149,9 +125,9 @@ export default function OfficerManagement({ token, currentOfficer, onUnauthorize
     if (!window.confirm(`${action[0].toUpperCase()}${action.slice(1)} ${officer.full_name}'s account?`)) {
       return;
     }
-    await runManagementAction(async () => {
-      await updateOfficer(token, officer.id, { is_active: nextActive });
-      await refreshAccounts();
+    await runManagementAction(async (signal) => {
+      await updateOfficer(token, officer.id, { is_active: nextActive, expected_revision: officer.revision }, signal);
+      if (signal.aborted) return;
       setMessage(`${officer.full_name}'s account was ${nextActive ? "activated" : "deactivated"}.`);
     }, `Officer account could not be ${action}d.`);
   }
@@ -223,7 +199,7 @@ export default function OfficerManagement({ token, currentOfficer, onUnauthorize
 
       <div className="officer-account-list" aria-busy={isLoading}>
         <h3>Existing accounts</h3>
-        {isLoading && officers.length === 0 ? (
+        {accounts.error ? <p role="alert">{accounts.error.message} <Button type="button" onClick={accounts.reload}>Reload accounts</Button></p> : accounts.pending ? (
           <p role="status">Loading officer accounts…</p>
         ) : officers.length === 0 ? (
           <p className="dashboard-empty" role="status">No officer accounts are available.</p>
@@ -251,7 +227,7 @@ export default function OfficerManagement({ token, currentOfficer, onUnauthorize
                 </label>
                 <Button
                   type="button"
-                  disabled={isLoading || officer.id === currentOfficer.id || editedRoles[officer.id] === officer.role}
+                  disabled={isLoading || officer.id === currentOfficer.id || (editedRoles[officer.id] ?? officer.role) === officer.role}
                   onClick={() => void saveRole(officer)}
                 >
                   Save role
@@ -271,7 +247,7 @@ export default function OfficerManagement({ token, currentOfficer, onUnauthorize
 
       <div className="officer-audit-list">
         <h3>Account audit history</h3>
-        {events.length === 0 ? (
+        {audit.error ? <p role="alert">{audit.error.message} <Button type="button" onClick={audit.reload}>Reload account history</Button></p> : audit.pending ? <p role="status">Loading account history…</p> : events.length === 0 ? (
           <p className="dashboard-empty" role="status">No account changes have been recorded.</p>
         ) : (
           <ol>
@@ -284,6 +260,8 @@ export default function OfficerManagement({ token, currentOfficer, onUnauthorize
             ))}
           </ol>
         )}
+        {!audit.pending && !audit.error && <PageControls label="Account audit pages" cursors={cursors}
+          next={(audit.data?.length ?? 0) > 20 ? events.at(-1)?.id : undefined} onChange={setCursors} />}
       </div>
     </section>
   );

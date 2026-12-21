@@ -12,6 +12,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -49,6 +50,9 @@ class IrisMatchResult(Base):
     angular_shift: Mapped[int] = mapped_column(Integer, nullable=False)
     potential_match: Mapped[bool] = mapped_column(Boolean, nullable=False)
     algorithm_version: Mapped[str] = mapped_column(String(80), nullable=False)
+    template_format_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
     compared_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -68,12 +72,16 @@ class DuplicateAlert(Base):
         CheckConstraint("score >= 0 AND score <= 1", name="ck_duplicate_alerts_score"),
         CheckConstraint("threshold >= 0 AND threshold <= 0.5", name="ck_duplicate_alerts_threshold"),
         CheckConstraint("enrollment_id != candidate_enrollment_id", name="ck_duplicate_alerts_not_self"),
-        UniqueConstraint(
+        Index(
+            "uq_duplicate_alerts_current_pair",
             "enrollment_id",
             "candidate_registration_id",
-            name="uq_duplicate_alerts_query_candidate",
+            unique=True,
+            postgresql_where=text("superseded_at IS NULL"),
+            sqlite_where=text("superseded_at IS NULL"),
         ),
         Index("ix_duplicate_alerts_status_created", "status", "created_at"),
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -91,8 +99,13 @@ class DuplicateAlert(Base):
     valid_bits: Mapped[int] = mapped_column(Integer, nullable=False)
     angular_shift: Mapped[int] = mapped_column(Integer, nullable=False)
     eye_side: Mapped[str] = mapped_column(String(5), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(40), nullable=False, default="PENDING_REVIEW")
     algorithm_version: Mapped[str] = mapped_column(String(80), nullable=False)
+    template_format_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
     review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     reviewed_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -1,4 +1,5 @@
 import os
+import re
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
@@ -87,6 +88,13 @@ def _is_placeholder_secret(value: str | None) -> bool:
     )
 
 
+def get_research_dataset() -> str | None:
+    dataset = os.getenv("IRISVOTE_RESEARCH_DATASET", "").strip()
+    if dataset and not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,63}", dataset):
+        raise RuntimeError("IRISVOTE_RESEARCH_DATASET must be a lowercase dataset code.")
+    return dataset or None
+
+
 def validate_runtime_configuration() -> None:
     environment = get_runtime_environment()
     database_url = get_database_url()
@@ -114,6 +122,7 @@ def validate_runtime_configuration() -> None:
     get_access_token_minutes()
     login_rate_limiter.limits()
     get_matching_threshold()
+    get_research_dataset()
 
     origins = get_cors_origins()
     if environment == "production":

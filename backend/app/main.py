@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import logging
 
+import cv2
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,6 +27,10 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     validate_runtime_configuration()
+    # Access records and parser diagnostics can contain raw request metadata.
+    logging.getLogger("uvicorn.access").disabled = True
+    logging.getLogger("python_multipart.multipart").disabled = True
+    cv2.setNumThreads(1)
     yield
 
 
@@ -105,17 +110,16 @@ def readiness_check(
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(
     _request: Request,
-    error: RequestValidationError,
+    _error: RequestValidationError,
 ) -> JSONResponse:
-    errors = [
-        {
-            "loc": list(issue.get("loc", ())),
-            "msg": issue.get("msg", "Invalid request value."),
-            "type": issue.get("type", "value_error"),
-        }
-        for issue in error.errors()
-    ]
-    return JSONResponse(status_code=422, content={"detail": errors})
+    return JSONResponse(
+        status_code=422,
+        content={"detail": [{
+            "loc": ["request"],
+            "msg": "One or more request fields are invalid.",
+            "type": "value_error",
+        }]},
+    )
 
 
 @app.exception_handler(SQLAlchemyError)

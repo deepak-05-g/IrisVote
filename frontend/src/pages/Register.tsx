@@ -1,88 +1,76 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 
+import LocalLink from "../components/LocalLink";
+import { OfficerAccess } from "../components/OfficerAccess";
+import type { OfficerWorkspaceSession } from "../components/OfficerAccess";
 import { Button } from "../components/ui/button";
-import { createRegistration, type RegistrationPayload } from "../lib/api";
+import { createRegistration, IrisEnrollmentError } from "../lib/api";
+import { useRequestScope } from "../lib/workflow";
 
-const initialForm: RegistrationPayload = {
-  synthetic_voter_id: "",
-  full_name: "",
-  date_of_birth: "",
-  address: "",
-  contact_number: "",
-};
+function generateId() {
+  const bytes = window.crypto.getRandomValues(new Uint8Array(3));
+  return "IV-" + Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("").toUpperCase();
+}
 
-export default function Register() {
-  const [form, setForm] = useState(initialForm);
+function RegistrationForm({ access_token, onUnauthorized }: OfficerWorkspaceSession) {
+  const [voterId, setVoterId] = useState(generateId);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  function updateField(field: keyof RegistrationPayload, value: string) {
-    setForm((current) => ({ ...current, [field]: value }));
-    setError("");
-    setSuccess("");
-  }
-
-  function validate(): string {
-    if (!form.full_name.trim() || !form.date_of_birth || !form.address.trim() || !form.synthetic_voter_id.trim()) {
-      return "Complete all required fields before submitting.";
-    }
-    if (!/^IV-[A-Z0-9]{6}$/.test(form.synthetic_voter_id.trim())) {
-      return "Synthetic voter ID must use the format IV-XXXXXX.";
-    }
-    const birthDate = new Date(`${form.date_of_birth}T00:00:00`);
-    if (Number.isNaN(birthDate.getTime()) || birthDate >= new Date()) {
-      return "Date of birth must be a valid date in the past.";
-    }
-    return "";
-  }
+  const requests = useRequestScope();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isSubmitting) return;
-    const validationError = validate();
-    if (validationError) {
-      setError(validationError);
-      return;
-    }
+    const request = requests.start("registration", true);
+    if (!request) return;
     setIsSubmitting(true);
     setError("");
+    setSuccess("");
     try {
-      const registration = await createRegistration({
-        ...form,
-        synthetic_voter_id: form.synthetic_voter_id.trim(),
-        full_name: form.full_name.trim(),
-        address: form.address.trim(),
-        contact_number: form.contact_number?.trim(),
-      });
+      const registration = await createRegistration(access_token, { synthetic_voter_id: voterId }, request.signal);
+      if (request.signal.aborted) return;
       setSuccess(`Registration ${registration.synthetic_voter_id} was submitted for review.`);
-      setForm(initialForm);
-    } catch (submissionError) {
-      setError(submissionError instanceof Error ? submissionError.message : "Registration could not be completed.");
+      setVoterId(generateId());
+    } catch (requestError) {
+      if (request.signal.aborted) return;
+      if (requestError instanceof IrisEnrollmentError && requestError.status === 401) {
+        onUnauthorized();
+      } else {
+        setError(requestError instanceof Error ? requestError.message : "Registration could not be completed.");
+      }
     } finally {
-      setIsSubmitting(false);
+      if (requests.finish("registration", request)) setIsSubmitting(false);
     }
   }
 
   return (
+    <form className="registration-form" onSubmit={submit}>
+      <label>Fictional name<input readOnly value={`Synthetic ${voterId}`} /></label>
+      <label>Example date of birth<input type="date" readOnly value="1990-01-01" /></label>
+      <label className="full-width">Example address<textarea readOnly value="Fictional demonstration address" /></label>
+      <label>Synthetic voter ID<input readOnly value={voterId} /></label>
+      {error && <p className="form-message error" role="alert">{error}</p>}
+      {success && <p className="form-message success" role="status">{success} <LocalLink href="/iris-enrollment">Open iris enrollment</LocalLink></p>}
+      <div className="form-actions">
+        <Button type="submit" disabled={isSubmitting}>{isSubmitting ? "Submitting…" : "Submit for review"}</Button>
+        <Button type="button" disabled={isSubmitting} onClick={() => { setVoterId(generateId()); setError(""); }}>Generate another ID</Button>
+      </div>
+    </form>
+  );
+}
+
+export default function Register() {
+  return (
     <main className="registration-shell">
-      <a className="back-link" href="/">← Back to IrisVote</a>
+      <LocalLink className="back-link" href="/">← Back to IrisVote</LocalLink>
       <div className="registration-heading">
         <p className="eyebrow">Synthetic prototype registration</p>
-        <h1>Register a voter identity for review.</h1>
-        <p>Use fictional data only. Iris images are uploaded separately for research or consented testing and are not linked to ballot choices.</p>
+        <h1>Create a fictional registration.</h1>
+        <p>IrisVote generates the example details for this academic demonstration.</p>
       </div>
-      <form className="registration-form" onSubmit={submit} noValidate>
-        <label>Full name<input value={form.full_name} onChange={(event) => updateField("full_name", event.target.value)} placeholder="Asha Prototype" required /></label>
-        <label>Date of birth<input type="date" value={form.date_of_birth} onChange={(event) => updateField("date_of_birth", event.target.value)} required /></label>
-        <label className="full-width">Address<textarea value={form.address} onChange={(event) => updateField("address", event.target.value)} placeholder="Synthetic testing address" required /></label>
-        <label>Synthetic voter ID<input value={form.synthetic_voter_id} onChange={(event) => updateField("synthetic_voter_id", event.target.value.toUpperCase())} placeholder="IV-ABC123" pattern="IV-[A-Z0-9]{6}" required /></label>
-        <label>Contact number <span>(optional)</span><input value={form.contact_number} onChange={(event) => updateField("contact_number", event.target.value)} placeholder="+91 90000 00000" /></label>
-        {error && <p className="form-message error" role="alert">{error}</p>}
-        {success && <p className="form-message success" role="status">{success}</p>}
-        <div className="form-actions"><Button type="submit" disabled={isSubmitting}>{isSubmitting ? "Submitting…" : "Submit for review"}</Button><small>Required fields are marked by the browser.</small></div>
-      </form>
+      <OfficerAccess intake>{(session) => <RegistrationForm {...session} />}</OfficerAccess>
     </main>
   );
 }

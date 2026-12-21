@@ -13,6 +13,7 @@ from app.config import (
 )
 from app.main import app
 from app.middleware import MAX_REQUEST_BODY_BYTES, RequestBodyLimitMiddleware
+from tests.auth_helpers import auth_headers
 from app.routes.iris_enrollments import MAX_UPLOAD_BYTES
 
 
@@ -199,6 +200,7 @@ def test_rejects_upload_larger_than_image_limit(api_client) -> None:
     client, _ = api_client
     response = client.post(
         "/api/v1/registrations/1/iris-enrollments",
+        headers=auth_headers(client),
         data={"eye_side": "left"},
         files={
             "file": (
