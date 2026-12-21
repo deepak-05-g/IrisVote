@@ -38,8 +38,6 @@ def main():
     command.upgrade(Config("alembic.ini"), "head")
 
     import uvicorn
-    from fastapi.responses import FileResponse
-    from starlette.staticfiles import StaticFiles
     from app.database.session import SessionLocal
     from app.main import app
     from app.models.iris_enrollment import IrisEnrollment
@@ -79,18 +77,8 @@ def main():
                 status="DISMISSED" if index == 0 else "PENDING_REVIEW",
             ))
 
-    @app.get("/")
-    @app.get("/register")
-    @app.get("/iris-enrollment")
-    @app.get("/duplicate-review")
-    def shell():
-        return FileResponse(dist / "index.html")
-
-    @app.get("/favicon.svg")
-    def favicon():
-        return FileResponse(dist / "favicon.svg")
-
-    app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+    from app.web import mount_ui
+    mount_ui(app, dist)
     uvicorn.run(app, host="127.0.0.1", port=int(os.environ["IRISVOTE_BROWSER_TEST_PORT"]), access_log=False)
 
 

@@ -7,7 +7,8 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
+from sqlalchemy import inspect, text
+from app.database.base import Base
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -82,7 +83,12 @@ def health_check() -> dict[str, str]:
 
 
 def _probe_database(db: Session) -> None:
-    db.execute(text("SELECT 1"))
+    if db.get_bind().dialect.name == "sqlite":
+        # Isolated SQLite fixtures are created directly from ORM metadata.
+        if not set(Base.metadata.tables).issubset(inspect(db.connection()).get_table_names()):
+            raise SQLAlchemyError("Incomplete fixture schema")
+    elif db.execute(text("SELECT version_num FROM alembic_version")).scalars().all() != ["20261206_0007"]:
+        raise SQLAlchemyError("Migration required")
 
 
 @app.get("/health/ready", response_model=None)

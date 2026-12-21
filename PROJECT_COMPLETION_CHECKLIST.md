@@ -5,7 +5,7 @@ Based on main at 4461fe0. Scope is a local academic prototype with fictional rec
 - [x] Compare both trees including ignored build dependencies, account for local changes and preserve the original repository history.
 - [x] Inspect routes, models, seven migrations, configuration, engine, clients and existing tests against the completion plan.
 - [ ] Merge demo intake, two fixtures, immediate match status and navigation. Keep guarded requests, pagination and conflict recovery.
-- [ ] Add isolated demo startup and restart, fresh builds, schema-aware readiness and encoded database URL handling.
+- [x] Add isolated demo startup and restart, fresh builds, schema-aware readiness and encoded database URL handling.
 - [ ] Generate synthetic-only stage previews and test them against the existing v1 pipeline.
 - [ ] Add authorized overview, trends, search, processing metrics and review history.
 - [ ] Deliver responsive navigation, login, records, investigations, analytics, audit, settings and officer management.

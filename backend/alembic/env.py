@@ -6,7 +6,7 @@ from app.database.base import Base
 from app.models import DuplicateAlert, DuplicateAlertReview, IrisEnrollment, IrisMatchResult, Registration
 
 config = context.config
-config.set_main_option("sqlalchemy.url", get_database_url())
+config.set_main_option("sqlalchemy.url", get_database_url().replace("%", "%%"))
 
 target_metadata = Base.metadata
 
