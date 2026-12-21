@@ -8,7 +8,7 @@ Based on main at 4461fe0. Scope is a local academic prototype with fictional rec
 - [x] Add isolated demo startup and restart, fresh builds, schema-aware readiness and encoded database URL handling.
 - [x] Generate synthetic-only stage previews and test them against the existing v1 pipeline.
 - [x] Add authorized overview, trends, search, processing metrics and review history.
-- [ ] Deliver responsive navigation, login, records, investigations, analytics, audit, settings and officer management.
+- [x] Deliver responsive navigation, login, records, investigations, analytics, audit, settings and officer management.
 - [ ] Exercise six guided scenarios through real API calls.
 - [ ] Add offline synthetic and external-manifest evaluation, denominators, reports and regression tests.
 - [ ] Verify on disposable PostgreSQL and SQLite, run browser and client tests, inspect responsive layouts.

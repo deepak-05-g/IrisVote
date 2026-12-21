@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 import type { OfficerLoginResponse } from "./api";
 
-type SessionContext = {
+export type SessionContext = {
   session: OfficerLoginResponse | null;
   message: string;
   signIn: (username: string, password: string, signal: AbortSignal) => Promise<void>;

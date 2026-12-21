@@ -1,4 +1,4 @@
-import { OfficerSession, useOfficerSession } from "../lib/session";
+import { OfficerSession, useOfficerSession, type SessionContext } from "../lib/session";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 
