@@ -62,3 +62,24 @@ id_dsa
 *.pbm
 *.dcm
 *.raw
+
+# Local demo, evaluation and private inputs
+.demo-env/
+.pytest_cache/
+**/node_modules/
+*.db-*
+*.sqlite*
+**/datasets/
+**/research_datasets/
+**/private/
+**/secrets/
+**/reports/
+**/evaluation-output/
+**/manifest*.json
+*.npz
+*.npy
+*.csv
+*.zip
+*.tar*
+*.token
+*.env
