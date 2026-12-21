@@ -89,6 +89,14 @@ def test_migrated_postgres_privacy_workflow(schema, monkeypatch, test_officer_pa
                     "INSERT INTO duplicate_alert_reviews (alert_id, previous_status, new_status, note, reviewer_id) "
                     "VALUES (:alert, 'PENDING_REVIEW', 'UNDER_REVIEW', 'Synthetic legacy review.', 'legacy-fixture')"
                 ), {"alert": legacy_alert_id})
+        # Both an empty database and a reachable older schema must fail readiness.
+        from app.main import readiness_check
+        with sessionmaker(engine)() as old:
+            assert readiness_check(old).status_code == 503
+        from io import StringIO
+        script = StringIO()
+        command.upgrade(Config("alembic.ini", output_buffer=script), "head", sql=True)
+        assert "20261206_0007" in script.getvalue()
         command.upgrade(config, "head")
         command.check(config)
         sessions = sessionmaker(engine)
@@ -120,6 +128,8 @@ def test_migrated_postgres_privacy_workflow(schema, monkeypatch, test_officer_pa
                 assert login.status_code == 200
                 headers[role] = {"Authorization": f"Bearer {login.json()['access_token']}"}
             assert client.get("/health/ready").status_code == 200
+            overview = client.get("/api/v1/workspace/overview", headers=headers["reviewer"])
+            assert overview.status_code == 200 and len(overview.json()["trend"]) == 14
             assert client.get("/api/v1/registrations").status_code == 401
             assert client.get("/api/v1/registrations", headers=headers["viewer"]).status_code == 403
             def register_same_id():

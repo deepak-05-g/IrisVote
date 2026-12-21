@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import webbrowser
+import sys
 
 import uvicorn
 from cryptography.fernet import Fernet
@@ -82,6 +83,9 @@ def main():
                     print("Choose Launch Demo and sign in as reviewer. Ctrl+C ends this session.", flush=True)
                     if os.environ.get("IRIS_DEMO_NO_BROWSER") != "1":
                         webbrowser.open(url)
+                    elif os.getenv("IRIS_DEMO_TEST_STDIN") == "1":
+                        sys.stdin.readline()
+                        server.should_exit = True
                 threading.Thread(target=announce, daemon=True).start()
                 server.run(sockets=[sock])
         except KeyboardInterrupt:
