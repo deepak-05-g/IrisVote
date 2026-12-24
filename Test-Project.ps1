@@ -27,10 +27,14 @@ try {
     if ($LASTEXITCODE -ne 0 -or $id -notmatch '^[a-f0-9]{64}$') { throw 'Could not start the temporary PostgreSQL server.' }
     $container = $id
     for ($i = 0; $i -lt 60; $i++) {
-        docker exec $container pg_isready -h 127.0.0.1 -U postgres -q
-        if ($LASTEXITCODE -eq 0) { break }
+        # Ignore the image's bootstrap server. Only the final server runs as PID 1.
+        if ((docker exec $container cat /proc/1/comm) -eq 'postgres') {
+            docker exec $container pg_isready -h 127.0.0.1 -U postgres -q
+            if ($LASTEXITCODE -eq 0) { break }
+        }
         Start-Sleep -Milliseconds 500
     }
+    if ($i -eq 60) { throw "Temporary PostgreSQL startup timed out." }
     $port = (docker port $container 5432/tcp).Split(':')[-1]
     $url = 'postgresql+psycopg://postgres:' + [Uri]::EscapeDataString($env:POSTGRES_PASSWORD) + '@127.0.0.1:' + $port + '/'
     foreach ($db in 'irisvote_security_test_fresh','irisvote_security_test_seeded','irisvote_browser_test') {
