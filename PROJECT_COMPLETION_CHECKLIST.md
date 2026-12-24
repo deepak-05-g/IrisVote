@@ -13,7 +13,9 @@ Based on main at 4461fe0. Scope is a local academic prototype with fictional rec
 - [x] Add offline synthetic and external-manifest evaluation, denominators, reports and regression tests.
 - [x] Verify on disposable PostgreSQL and SQLite, run browser and client tests, inspect responsive layouts.
 - [x] Update documentation, include synthetic screenshots and test evidence, verify clean checkout.
-- [ ] Inspect staged content, verify remote and publish without rewriting history.
+- [x] Inspect staged content, verify remote and publish without rewriting history.
+
+The [release file index](CHANGESET.md) lists the preserved baseline work, additions and modifications. The [testing report](TESTING_REPORT.md) records the 206 passing cases, environment, evidence limits and remaining warning. The evaluated corpus and screenshots are synthetic. External datasets, independent validation and any upgrade of the existing database remain outside the release run.
 
 ## Audit findings
 

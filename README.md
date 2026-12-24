@@ -70,4 +70,4 @@ The [offline evaluator](research/iris_evaluation/README.md) reports failure coun
 | How does the client interact with the server? | [API](API_DOCUMENTATION.md) |
 | How are codes generated and compared? | [Algorithm](ALGORITHM_EXPLANATION.md) |
 | Who can see or delete data? | [Security and privacy](SECURITY_AND_PRIVACY.md) |
-| What is complete and what remains? | [Checklist](PROJECT_COMPLETION_CHECKLIST.md) · [Future work](FUTURE_ENHANCEMENTS.md) · [Historical plan](PROJECT_COMPLETION_PLAN.md) |
+| What is complete and what remains? | [Release files](CHANGESET.md) · [Checklist](PROJECT_COMPLETION_CHECKLIST.md) · [Future work](FUTURE_ENHANCEMENTS.md) · [Historical plan](PROJECT_COMPLETION_PLAN.md) |
